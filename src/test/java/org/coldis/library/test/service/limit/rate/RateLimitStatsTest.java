@@ -231,20 +231,23 @@ public class RateLimitStatsTest {
 	 */
 	@Test
 	public void testShortBackoffCountsFromTheBreach() throws Exception {
-		final long base = DateTimeHelper.getClock().millis();
+		final long base = 1_800_000_000_000L;
+		DateTimeHelper.setClock(Clock.fixed(Instant.ofEpochMilli(base), ZoneOffset.UTC));
 		final RateLimitStats stats = new RateLimitStats();
 		stats.setBlockUntilWindowEnd(true);
 		stats.setLimit(5L);
 		stats.setPeriod(Duration.ofSeconds(10));
-		stats.setBackoffPeriod(Duration.ofSeconds(2));
+		stats.setBackoffPeriod(Duration.ofSeconds(3));
 		stats.setBucketDuration(Duration.ofSeconds(1));
 
 		this.record(stats, 1);
 		TestHelper.moveClockBy(Duration.ofSeconds(8));
 		this.record(stats, 4);
 
+		// Breach (base + 8s) plus backoff (3s), not the window end (base + 10s) nor
+		// the window start plus backoff (base + 3s).
 		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
-		Assertions.assertEquals(base + Duration.ofSeconds(10).toMillis(), stats.getLimitedUntil());
+		Assertions.assertEquals(base + Duration.ofSeconds(11).toMillis(), stats.getLimitedUntil());
 	}
 
 	/**

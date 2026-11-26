@@ -294,6 +294,50 @@ public class RateLimitStats implements Typable {
 	}
 
 	/**
+	 * Gets the resetOnBlock.
+	 *
+	 * @return The resetOnBlock.
+	 */
+	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
+	public Boolean getResetOnBlock() {
+		// Resets the counter on block by default.
+		this.resetOnBlock = (this.resetOnBlock == null ? Boolean.TRUE : this.resetOnBlock);
+		return this.resetOnBlock;
+	}
+
+	/**
+	 * Sets the resetOnBlock.
+	 *
+	 * @param resetOnBlock New resetOnBlock.
+	 */
+	public void setResetOnBlock(
+			final Boolean resetOnBlock) {
+		this.resetOnBlock = resetOnBlock;
+	}
+
+	/**
+	 * Gets the blockUntilWindowEnd.
+	 *
+	 * @return The blockUntilWindowEnd.
+	 */
+	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
+	public Boolean getBlockUntilWindowEnd() {
+		// Counts the block from the breach by default.
+		this.blockUntilWindowEnd = (this.blockUntilWindowEnd == null ? Boolean.FALSE : this.blockUntilWindowEnd);
+		return this.blockUntilWindowEnd;
+	}
+
+	/**
+	 * Sets the blockUntilWindowEnd.
+	 *
+	 * @param blockUntilWindowEnd New blockUntilWindowEnd.
+	 */
+	public void setBlockUntilWindowEnd(
+			final Boolean blockUntilWindowEnd) {
+		this.blockUntilWindowEnd = blockUntilWindowEnd;
+	}
+
+	/**
 	 * Gets the moment a block starting now ends. By default the backoff counts
 	 * from the breach (now). With blockUntilWindowEnd, a backoff at least as long
 	 * as the period counts from the start of the window (the oldest bucket still
@@ -351,50 +395,6 @@ public class RateLimitStats implements Typable {
 	public void setLimitedUntil(
 			final Long limitedUntil) {
 		this.limitedUntil = limitedUntil;
-	}
-
-	/**
-	 * Gets the resetOnBlock.
-	 *
-	 * @return The resetOnBlock.
-	 */
-	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
-	public Boolean getResetOnBlock() {
-		// Resets the counter on block by default.
-		this.resetOnBlock = (this.resetOnBlock == null ? Boolean.TRUE : this.resetOnBlock);
-		return this.resetOnBlock;
-	}
-
-	/**
-	 * Sets the resetOnBlock.
-	 *
-	 * @param resetOnBlock New resetOnBlock.
-	 */
-	public void setResetOnBlock(
-			final Boolean resetOnBlock) {
-		this.resetOnBlock = resetOnBlock;
-	}
-
-	/**
-	 * Gets the blockUntilWindowEnd.
-	 *
-	 * @return The blockUntilWindowEnd.
-	 */
-	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
-	public Boolean getBlockUntilWindowEnd() {
-		// Counts the block from the breach by default.
-		this.blockUntilWindowEnd = (this.blockUntilWindowEnd == null ? Boolean.FALSE : this.blockUntilWindowEnd);
-		return this.blockUntilWindowEnd;
-	}
-
-	/**
-	 * Sets the blockUntilWindowEnd.
-	 *
-	 * @param blockUntilWindowEnd New blockUntilWindowEnd.
-	 */
-	public void setBlockUntilWindowEnd(
-			final Boolean blockUntilWindowEnd) {
-		this.blockUntilWindowEnd = blockUntilWindowEnd;
 	}
 
 	/**

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Random;
 
+import org.coldis.library.exception.IntegrationException;
 import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.service.AbstractServiceTest;
@@ -200,9 +201,10 @@ public abstract class AbstractRateLimitTest extends AbstractServiceTest {
 	}
 
 	/**
-	 * Tests, through the rate limited method and its stored state, that with
-	 * blockUntilWindowEnd the block ends with the window that reached the limit,
-	 * not a period after the breach.
+	 * Tests, through the rate limited method (and, for the JPA limiter, the
+	 * buffered flush to the stored state), that with blockUntilWindowEnd the
+	 * block ends with the window that reached the limit, not a period after the
+	 * breach.
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -220,11 +222,11 @@ public abstract class AbstractRateLimitTest extends AbstractServiceTest {
 		for (Integer count = 2; count <= 100; count++) {
 			this.rateLimitWithKey3(key);
 		}
-		Assertions.assertThrows(Exception.class, () -> this.rateLimitWithKey3(key));
+		Assertions.assertThrows(IntegrationException.class, () -> this.rateLimitWithKey3(key));
 
 		// Still blocked just before the window ends (base + 1s).
 		TestHelper.moveClockBy(Duration.ofMillis(199));
-		Assertions.assertThrows(Exception.class, () -> this.rateLimitWithKey3(key));
+		Assertions.assertThrows(IntegrationException.class, () -> this.rateLimitWithKey3(key));
 
 		// Released right after the window ends, long before a period after the
 		// breach (base + 1.8s).
