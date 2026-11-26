@@ -244,6 +244,7 @@ public class JpaRateLimiter implements RateLimiter {
 					state.localEntry.setBackoffPeriod(config.getBackoffPeriod());
 					state.localEntry.setBucketDuration(config.getBucket());
 					state.localEntry.setResetOnBlock(config.getResetOnBlock());
+					state.localEntry.setBlockUntilWindowEnd(config.getBlockUntilWindowEnd());
 
 					// Flushes to database if buffer threshold reached.
 					if (state.needsFlush(config)) {
@@ -304,6 +305,7 @@ public class JpaRateLimiter implements RateLimiter {
 			dbEntry.setBackoffPeriod(config.getBackoffPeriod());
 			dbEntry.setBucketDuration(config.getBucket());
 			dbEntry.setResetOnBlock(config.getResetOnBlock());
+			dbEntry.setBlockUntilWindowEnd(config.getBlockUntilWindowEnd());
 
 			final TreeMap<Long, Long> dbBuckets = dbEntry.getBuckets();
 			final TreeMap<Long, Long> updated = new TreeMap<>(dbBuckets);

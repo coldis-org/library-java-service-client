@@ -57,8 +57,9 @@ public class RateLimitStatsTest {
 	}
 
 	/**
-	 * The backoff must be anchored to the moment the limit is breached (the burst
-	 * time), not to the start of the sliding window. With a burst that lands late
+	 * By default (blockUntilWindowEnd off), the backoff is anchored to the moment
+	 * the limit is breached (the burst time), not to the start of the sliding
+	 * window. With a burst that lands late
 	 * in the window, the old period-start anchor released the caller far too
 	 * early.
 	 *
@@ -96,6 +97,154 @@ public class RateLimitStatsTest {
 		// Just past t=18s the backoff has elapsed and the caller is released.
 		TestHelper.moveClockBy(Duration.ofMillis(1001));
 		Assertions.assertDoesNotThrow(() -> stats.checkLimit("test"));
+	}
+
+	/**
+	 * With blockUntilWindowEnd and the default backoff (the period), the block
+	 * counts from the start of the window that reached the limit, not from the
+	 * breach: a breach late in the window does not push the window forward. With
+	 * a window opened at 13h of day 1 and the limit reached at 12h of day 2, the
+	 * caller is released at 13h of day 2.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testBlockUntilWindowEndWithDefaultBackoff() throws Exception {
+		// Starts at a bucket boundary, so the window start is exactly the base.
+		final long base = 1_800_000_000_000L;
+		DateTimeHelper.setClock(Clock.fixed(Instant.ofEpochMilli(base), ZoneOffset.UTC));
+		final RateLimitStats stats = new RateLimitStats();
+		stats.setBlockUntilWindowEnd(true);
+		stats.setLimit(5L);
+		stats.setPeriod(Duration.ofSeconds(10));
+		stats.setBucketDuration(Duration.ofSeconds(1));
+
+		// One early execution opens the window.
+		this.record(stats, 1);
+
+		// The executions that reach the limit happen 8s later.
+		TestHelper.moveClockBy(Duration.ofSeconds(8));
+		this.record(stats, 4);
+
+		// The block ends with the window (base + 10s), not a period after the
+		// breach (base + 18s).
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+		Assertions.assertEquals(base + Duration.ofSeconds(10).toMillis(), stats.getLimitedUntil());
+
+		// Still blocked just before the window ends.
+		TestHelper.moveClockBy(Duration.ofMillis(1999));
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+
+		// Released once the window ends, with the counter starting from zero.
+		TestHelper.moveClockBy(Duration.ofMillis(2));
+		this.record(stats, 5);
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+	}
+
+	/**
+	 * With blockUntilWindowEnd and resetOnBlock=false, the block still ends with
+	 * the window that reached the limit; after that the counts still in the
+	 * window keep limiting the caller, and the next block counts from the new
+	 * window start.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testNoResetOnBlockFollowsTheSlidingWindow() throws Exception {
+		final long base = 1_800_000_000_000L;
+		DateTimeHelper.setClock(Clock.fixed(Instant.ofEpochMilli(base), ZoneOffset.UTC));
+		final RateLimitStats stats = new RateLimitStats();
+		stats.setBlockUntilWindowEnd(true);
+		stats.setLimit(5L);
+		stats.setPeriod(Duration.ofSeconds(10));
+		stats.setBucketDuration(Duration.ofSeconds(1));
+		stats.setResetOnBlock(false);
+
+		this.record(stats, 1);
+		TestHelper.moveClockBy(Duration.ofSeconds(8));
+		this.record(stats, 4);
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+		Assertions.assertEquals(base + Duration.ofSeconds(10).toMillis(), stats.getLimitedUntil());
+
+		// When the window ends, the execution at base leaves it and the 4 at base +
+		// 8s remain: one more execution fits, and the next reaches the limit again,
+		// now blocked until that window ends (base + 18s).
+		TestHelper.moveClockBy(Duration.ofMillis(2001));
+		Assertions.assertDoesNotThrow(() -> stats.checkLimit("test"));
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+		Assertions.assertEquals(base + Duration.ofSeconds(18).toMillis(), stats.getLimitedUntil());
+
+		// Released once that window ends too.
+		TestHelper.moveClockBy(Duration.ofSeconds(8));
+		Assertions.assertDoesNotThrow(() -> stats.checkLimit("test"));
+	}
+
+	/**
+	 * With blockUntilWindowEnd, a backoff longer than the period also counts from
+	 * the start of the window that reached the limit.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testLongBackoffCountsFromTheWindowStart() throws Exception {
+		final long base = 1_800_000_000_000L;
+		DateTimeHelper.setClock(Clock.fixed(Instant.ofEpochMilli(base), ZoneOffset.UTC));
+		final RateLimitStats stats = new RateLimitStats();
+		stats.setBlockUntilWindowEnd(true);
+		stats.setLimit(5L);
+		stats.setPeriod(Duration.ofSeconds(10));
+		stats.setBackoffPeriod(Duration.ofSeconds(30));
+		stats.setBucketDuration(Duration.ofSeconds(1));
+
+		this.record(stats, 1);
+		TestHelper.moveClockBy(Duration.ofSeconds(8));
+		this.record(stats, 4);
+
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+		Assertions.assertEquals(base + Duration.ofSeconds(30).toMillis(), stats.getLimitedUntil());
+	}
+
+	/**
+	 * With blockUntilWindowEnd, a limit of zero blocks every call, even with no
+	 * execution in the window to anchor the block to.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testZeroLimitBlocksFromTheFirstCall() throws Exception {
+		final long base = DateTimeHelper.getClock().millis();
+		final RateLimitStats stats = new RateLimitStats();
+		stats.setBlockUntilWindowEnd(true);
+		stats.setLimit(0L);
+		stats.setPeriod(Duration.ofSeconds(10));
+		stats.setBucketDuration(Duration.ofSeconds(1));
+
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+		Assertions.assertEquals(base + Duration.ofSeconds(10).toMillis(), stats.getLimitedUntil());
+	}
+
+	/**
+	 * Even with blockUntilWindowEnd, a backoff shorter than the period is a
+	 * cool-down that counts from the moment the limit was reached.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testShortBackoffCountsFromTheBreach() throws Exception {
+		final long base = DateTimeHelper.getClock().millis();
+		final RateLimitStats stats = new RateLimitStats();
+		stats.setBlockUntilWindowEnd(true);
+		stats.setLimit(5L);
+		stats.setPeriod(Duration.ofSeconds(10));
+		stats.setBackoffPeriod(Duration.ofSeconds(2));
+		stats.setBucketDuration(Duration.ofSeconds(1));
+
+		this.record(stats, 1);
+		TestHelper.moveClockBy(Duration.ofSeconds(8));
+		this.record(stats, 4);
+
+		Assertions.assertThrows(RateLimitException.class, () -> stats.checkLimit("test"));
+		Assertions.assertEquals(base + Duration.ofSeconds(10).toMillis(), stats.getLimitedUntil());
 	}
 
 	/**
