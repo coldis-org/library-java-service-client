@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.service.jms.ArtemisJmsTemplateHelper;
 import org.coldis.library.service.jms.JmsMessage;
+import org.coldis.library.service.jms.JmsSynchronizedSendThrottle;
 import org.coldis.library.service.jms.MicrometerJmsSendThrottleMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -311,6 +312,114 @@ public class JmsSendThrottleTest {
 
 		Assertions.assertEquals(List.of(JmsSendThrottleTest.DESTINATION), this.jmsTemplate.sentDestinations);
 		Assertions.assertEquals(1.0, this.getSkippedCount(JmsSendThrottleTest.DESTINATION));
+	}
+
+
+	/**
+	 * Synchronized throttle that records its keys, lets each key through once and
+	 * counts the releases.
+	 */
+	private static class RecordingSynchronizedSendThrottle implements JmsSynchronizedSendThrottle {
+
+		/** Keys acquired. */
+		private final List<String> acquiredKeys = new CopyOnWriteArrayList<>();
+
+		/** Releases. */
+		private int releases;
+
+		/**
+		 * @see org.coldis.library.service.jms.JmsSynchronizedSendThrottle#tryAcquire(java.lang.String,
+		 *      java.time.Duration)
+		 */
+		@Override
+		public Reservation tryAcquire(
+				final String key,
+				final Duration interval) {
+			Reservation reservation = null;
+			if (!this.acquiredKeys.contains(key)) {
+				this.acquiredKeys.add(key);
+				reservation = () -> {
+					this.acquiredKeys.remove(key);
+					this.releases++;
+				};
+			}
+			return reservation;
+		}
+
+	}
+
+	/**
+	 * Tests that a message asking for a synchronized throttle goes through the
+	 * synchronized throttle, and one that does not stays local.
+	 */
+	@Test
+	@DisplayName("A synchronized message is throttled by the synchronized throttle, a local one locally")
+	public void testSynchronizedMessageUsesTheSynchronizedThrottle() {
+		final RecordingSynchronizedSendThrottle synchronizedThrottle = new RecordingSynchronizedSendThrottle();
+		this.jmsTemplateHelper.setSynchronizedSendThrottle(synchronizedThrottle);
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true));
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true));
+		// The local throttle never saw the key: a local send of it goes out once.
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key"));
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key"));
+
+		Assertions.assertEquals(1, synchronizedThrottle.acquiredKeys.size());
+		Assertions.assertTrue(synchronizedThrottle.acquiredKeys.get(0).startsWith(JmsSendThrottleTest.DESTINATION));
+		Assertions.assertEquals(2, this.jmsTemplate.sentDestinations.size());
+		Assertions.assertEquals(2.0, this.getSkippedCount(JmsSendThrottleTest.DESTINATION));
+	}
+
+	/**
+	 * Tests that the default makes throttled messages synchronized unless they
+	 * say otherwise.
+	 */
+	@Test
+	@DisplayName("The synchronized default applies to messages that do not say")
+	public void testSynchronizedDefault() {
+		final RecordingSynchronizedSendThrottle synchronizedThrottle = new RecordingSynchronizedSendThrottle();
+		this.jmsTemplateHelper.setSynchronizedSendThrottle(synchronizedThrottle);
+		this.jmsTemplateHelper.setThrottleSynchronizedByDefault(true);
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key"));
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "other").withThrottleSynchronized(false));
+
+		Assertions.assertEquals(1, synchronizedThrottle.acquiredKeys.size());
+		Assertions.assertEquals(2, this.jmsTemplate.sentDestinations.size());
+	}
+
+	/**
+	 * Tests that a synchronized message without a synchronized throttle is
+	 * throttled locally.
+	 */
+	@Test
+	@DisplayName("Without a synchronized throttle, a synchronized message is throttled locally")
+	public void testSynchronizedMessageWithoutTheThrottleFallsBackToLocal() {
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true));
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true));
+
+		Assertions.assertEquals(1, this.jmsTemplate.sentDestinations.size());
+		Assertions.assertEquals(1.0, this.getSkippedCount(JmsSendThrottleTest.DESTINATION));
+	}
+
+	/**
+	 * Tests that a rolled-back synchronized send gives its key back to the
+	 * synchronized throttle, and a failed send too.
+	 */
+	@Test
+	@DisplayName("A rolled-back or failed synchronized send releases its reservation")
+	public void testSynchronizedSendReleasesOnRollbackAndFailure() {
+		final RecordingSynchronizedSendThrottle synchronizedThrottle = new RecordingSynchronizedSendThrottle();
+		this.jmsTemplateHelper.setSynchronizedSendThrottle(synchronizedThrottle);
+		this.jmsTemplate.setSessionTransacted(true);
+		this.startTransaction();
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true));
+		this.completeTransaction(false);
+		Assertions.assertEquals(1, synchronizedThrottle.releases);
+
+		this.jmsTemplate.failing = true;
+		Assertions.assertThrows(UncategorizedJmsException.class, () -> this.jmsTemplateHelper.send(this.jmsTemplate,
+				this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true)));
+		Assertions.assertEquals(2, synchronizedThrottle.releases);
+		Assertions.assertTrue(synchronizedThrottle.acquiredKeys.isEmpty());
 	}
 
 }
