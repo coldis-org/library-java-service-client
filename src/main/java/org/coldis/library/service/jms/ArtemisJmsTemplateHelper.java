@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.activemq.artemis.api.core.Message;
 import org.coldis.library.cache.LocalThrottle;
@@ -12,6 +14,7 @@ import org.coldis.library.helper.DateTimeHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.jms.artemis.ArtemisProperties;
 import org.springframework.jms.core.JmsTemplate;
@@ -45,9 +48,50 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 			() -> LocalDateTime.ofInstant(Instant.now(), ZoneOffset.UTC));
 
 	/**
+	 * Send throttle synchronized across instances (none without a bean: sends
+	 * are then throttled locally).
+	 */
+	private JmsSynchronizedSendThrottle synchronizedSendThrottle;
+
+	/**
+	 * If throttled sends are synchronized across instances by default (when the
+	 * message does not say, see {@link JmsMessage#getThrottleSynchronized()}).
+	 */
+	@Value("${org.coldis.library.service.jms.send-throttle.synchronized:false}")
+	private boolean throttleSynchronizedByDefault;
+
+	/**
+	 * Destinations already warned that their synchronized sends fall back to the
+	 * local throttle (warned once each).
+	 */
+	private final Set<String> destinationsWarnedOfLocalFallback = ConcurrentHashMap.newKeySet();
+
+	/**
 	 * Send throttle metrics.
 	 */
 	private JmsSendThrottleMetrics sendThrottleMetrics = JmsSendThrottleMetrics.NONE;
+
+	/**
+	 * Sets the synchronized send throttle (none when there is no bean).
+	 *
+	 * @param synchronizedSendThrottle Synchronized send throttle.
+	 */
+	@Autowired(required = false)
+	public void setSynchronizedSendThrottle(
+			final JmsSynchronizedSendThrottle synchronizedSendThrottle) {
+		this.synchronizedSendThrottle = synchronizedSendThrottle;
+	}
+
+	/**
+	 * Sets if throttled sends are synchronized by default.
+	 *
+	 * @param throttleSynchronizedByDefault If throttled sends are synchronized by
+	 *                                          default.
+	 */
+	public void setThrottleSynchronizedByDefault(
+			final boolean throttleSynchronizedByDefault) {
+		this.throttleSynchronizedByDefault = throttleSynchronizedByDefault;
+	}
 
 	/**
 	 * Sets the send throttle metrics (none when there is no metrics bean).
@@ -125,6 +169,37 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 	}
 
 	/**
+	 * Acquires the send of a throttled message: on the synchronized throttle when
+	 * the message asks for it (or by default) and one is available, locally
+	 * otherwise.
+	 *
+	 * @param  message Message (with a send throttle).
+	 * @return         The action that gives the send back, or null when the
+	 *                     message is throttled.
+	 */
+	private Runnable tryAcquireSend(
+			final JmsMessage<?> message) {
+		final String key = message.getDestination() + ArtemisJmsTemplateHelper.THROTTLE_KEY_SEPARATOR + message.getThrottleKey();
+		final boolean isThrottleSynchronized = (message.getThrottleSynchronized() == null ? this.throttleSynchronizedByDefault
+				: message.getThrottleSynchronized());
+		Runnable release = null;
+		if (isThrottleSynchronized && (this.synchronizedSendThrottle != null)) {
+			final JmsSynchronizedSendThrottle.Reservation reservation = this.synchronizedSendThrottle.tryAcquire(key, message.getThrottleInterval());
+			release = (reservation == null ? null : reservation::release);
+		}
+		else {
+			if (isThrottleSynchronized && this.destinationsWarnedOfLocalFallback.add(message.getDestination())) {
+				ArtemisJmsTemplateHelper.LOGGER.warn(
+						"Sends to '{}' ask for a synchronized throttle, but there is none (no JmsSynchronizedSendThrottle bean): they are throttled per instance only.",
+						message.getDestination());
+			}
+			final LocalThrottleReservation reservation = this.sendThrottle.tryAcquire(key, message.getThrottleInterval(), null);
+			release = (reservation == null ? null : () -> this.sendThrottle.release(reservation));
+		}
+		return release;
+	}
+
+	/**
 	 * Sends a message, unless it is throttled and a message with the same
 	 * throttle key was sent to the same destination within the throttle interval.
 	 * A transactional send (a session-transacted template, in a synchronized
@@ -151,9 +226,8 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 			this.doSend(template, message);
 		}
 		else {
-			final LocalThrottleReservation reservation = this.sendThrottle.tryAcquire(
-					message.getDestination() + ArtemisJmsTemplateHelper.THROTTLE_KEY_SEPARATOR + message.getThrottleKey(), message.getThrottleInterval(), null);
-			if (reservation == null) {
+			final Runnable release = this.tryAcquireSend(message);
+			if (release == null) {
 				this.sendThrottleMetrics.recordSkipped(message.getDestination());
 				ArtemisJmsTemplateHelper.LOGGER.debug("Skipping a send to '{}': its throttle key was sent within {}.", message.getDestination(),
 						message.getThrottleInterval());
@@ -165,7 +239,7 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 						public void afterCompletion(
 								final int status) {
 							if (status != TransactionSynchronization.STATUS_COMMITTED) {
-								ArtemisJmsTemplateHelper.this.sendThrottle.release(reservation);
+								release.run();
 							}
 						}
 					});
@@ -174,7 +248,7 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 					this.doSend(template, message);
 				}
 				catch (final RuntimeException exception) {
-					this.sendThrottle.release(reservation);
+					release.run();
 					throw exception;
 				}
 			}

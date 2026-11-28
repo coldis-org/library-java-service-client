@@ -85,6 +85,18 @@ public class JmsMessage<MessageType> {
 	private Duration throttleInterval;
 
 	/**
+	 * If the send throttle (see {@link #throttleKey}) is synchronized across the
+	 * instances that share a database, instead of local to this instance. Null
+	 * takes the default ({@code org.coldis.library.service.jms.send-throttle.synchronized},
+	 * false). Without a synchronized throttle available (no database), the send
+	 * is throttled locally (warned once per destination). A synchronized key is
+	 * shared with the other instances (stored hashed, kept in memory as is until
+	 * it expires): build throttle keys from internal identifiers, never from
+	 * personal data.
+	 */
+	private Boolean throttleSynchronized;
+
+	/**
 	 * Fixed delay.
 	 */
 	private Duration fixedDelay;
@@ -365,6 +377,37 @@ public class JmsMessage<MessageType> {
 	}
 
 	/**
+	 * Gets the throttleSynchronized.
+	 *
+	 * @return The throttleSynchronized.
+	 */
+	public Boolean getThrottleSynchronized() {
+		return this.throttleSynchronized;
+	}
+
+	/**
+	 * Sets the throttleSynchronized.
+	 *
+	 * @param throttleSynchronized New throttleSynchronized.
+	 */
+	public void setThrottleSynchronized(
+			final Boolean throttleSynchronized) {
+		this.throttleSynchronized = throttleSynchronized;
+	}
+
+	/**
+	 * Sets the throttleSynchronized.
+	 *
+	 * @param  throttleSynchronized New throttleSynchronized.
+	 * @return                      Message.
+	 */
+	public JmsMessage<MessageType> withThrottleSynchronized(
+			final Boolean throttleSynchronized) {
+		this.setThrottleSynchronized(throttleSynchronized);
+		return this;
+	}
+
+	/**
 	 * Gets the fixedDelay.
 	 *
 	 * @return The fixedDelay.
@@ -561,7 +604,7 @@ public class JmsMessage<MessageType> {
 	@Override
 	public int hashCode() {
 		return Objects.hash(this.correlationId, this.destination, this.fixedDelay, this.lastValueKey, this.staleFilterKey, this.message, this.priority,
-				this.properties, this.randomDelay, this.scheduledAt, this.throttleKey, this.throttleInterval);
+				this.properties, this.randomDelay, this.scheduledAt, this.throttleKey, this.throttleInterval, this.throttleSynchronized);
 	}
 
 	/**
@@ -582,7 +625,8 @@ public class JmsMessage<MessageType> {
 				&& Objects.equals(this.staleFilterKey, other.staleFilterKey) && Objects.equals(this.message, other.message)
 				&& Objects.equals(this.priority, other.priority) && Objects.equals(this.properties, other.properties)
 				&& Objects.equals(this.randomDelay, other.randomDelay) && Objects.equals(this.scheduledAt, other.scheduledAt)
-				&& Objects.equals(this.throttleKey, other.throttleKey) && Objects.equals(this.throttleInterval, other.throttleInterval);
+				&& Objects.equals(this.throttleKey, other.throttleKey) && Objects.equals(this.throttleInterval, other.throttleInterval)
+				&& Objects.equals(this.throttleSynchronized, other.throttleSynchronized);
 	}
 
 }
