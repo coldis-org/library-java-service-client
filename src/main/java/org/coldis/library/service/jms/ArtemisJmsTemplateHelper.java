@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.activemq.artemis.api.core.Message;
 import org.coldis.library.cache.LocalThrottle;
@@ -57,6 +59,12 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 	 */
 	@Value("${org.coldis.library.service.jms.send-throttle.synchronized:false}")
 	private boolean throttleSynchronizedByDefault;
+
+	/**
+	 * Destinations already warned that their synchronized sends fall back to the
+	 * local throttle (warned once each).
+	 */
+	private final Set<String> destinationsWarnedOfLocalFallback = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * Send throttle metrics.
@@ -172,16 +180,18 @@ public class ArtemisJmsTemplateHelper implements JmsTemplateHelper {
 	private Runnable tryAcquireSend(
 			final JmsMessage<?> message) {
 		final String key = message.getDestination() + ArtemisJmsTemplateHelper.THROTTLE_KEY_SEPARATOR + message.getThrottleKey();
-		final boolean synchronizedThrottle = (message.getThrottleSynchronized() == null ? this.throttleSynchronizedByDefault
+		final boolean isThrottleSynchronized = (message.getThrottleSynchronized() == null ? this.throttleSynchronizedByDefault
 				: message.getThrottleSynchronized());
 		Runnable release = null;
-		if (synchronizedThrottle && (this.synchronizedSendThrottle != null)) {
+		if (isThrottleSynchronized && (this.synchronizedSendThrottle != null)) {
 			final JmsSynchronizedSendThrottle.Reservation reservation = this.synchronizedSendThrottle.tryAcquire(key, message.getThrottleInterval());
 			release = (reservation == null ? null : reservation::release);
 		}
 		else {
-			if (synchronizedThrottle) {
-				ArtemisJmsTemplateHelper.LOGGER.debug("No synchronized send throttle: throttling a send to '{}' locally.", message.getDestination());
+			if (isThrottleSynchronized && this.destinationsWarnedOfLocalFallback.add(message.getDestination())) {
+				ArtemisJmsTemplateHelper.LOGGER.warn(
+						"Sends to '{}' ask for a synchronized throttle, but there is none (no JmsSynchronizedSendThrottle bean): they are throttled per instance only.",
+						message.getDestination());
 			}
 			final LocalThrottleReservation reservation = this.sendThrottle.tryAcquire(key, message.getThrottleInterval(), null);
 			release = (reservation == null ? null : () -> this.sendThrottle.release(reservation));

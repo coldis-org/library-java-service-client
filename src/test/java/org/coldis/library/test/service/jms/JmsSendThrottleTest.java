@@ -324,6 +324,9 @@ public class JmsSendThrottleTest {
 		/** Keys acquired. */
 		private final List<String> acquiredKeys = new CopyOnWriteArrayList<>();
 
+		/** Intervals asked for. */
+		private final List<Duration> intervals = new CopyOnWriteArrayList<>();
+
 		/** Releases. */
 		private int releases;
 
@@ -335,6 +338,7 @@ public class JmsSendThrottleTest {
 		public Reservation tryAcquire(
 				final String key,
 				final Duration interval) {
+			this.intervals.add(interval);
 			Reservation reservation = null;
 			if (!this.acquiredKeys.contains(key)) {
 				this.acquiredKeys.add(key);
@@ -363,9 +367,13 @@ public class JmsSendThrottleTest {
 		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key"));
 		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key"));
 
-		Assertions.assertEquals(1, synchronizedThrottle.acquiredKeys.size());
-		Assertions.assertTrue(synchronizedThrottle.acquiredKeys.get(0).startsWith(JmsSendThrottleTest.DESTINATION));
-		Assertions.assertEquals(2, this.jmsTemplate.sentDestinations.size());
+		// Another key on the same destination is its own slot.
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "other").withThrottleSynchronized(true));
+
+		Assertions.assertEquals(List.of(JmsSendThrottleTest.DESTINATION + "\u0000key", JmsSendThrottleTest.DESTINATION + "\u0000other"),
+				synchronizedThrottle.acquiredKeys);
+		Assertions.assertTrue(synchronizedThrottle.intervals.stream().allMatch(JmsSendThrottleTest.INTERVAL::equals));
+		Assertions.assertEquals(3, this.jmsTemplate.sentDestinations.size());
 		Assertions.assertEquals(2.0, this.getSkippedCount(JmsSendThrottleTest.DESTINATION));
 	}
 
@@ -405,11 +413,17 @@ public class JmsSendThrottleTest {
 	 * synchronized throttle, and a failed send too.
 	 */
 	@Test
-	@DisplayName("A rolled-back or failed synchronized send releases its reservation")
+	@DisplayName("A rolled-back or failed synchronized send releases its reservation; a committed one keeps it")
 	public void testSynchronizedSendReleasesOnRollbackAndFailure() {
 		final RecordingSynchronizedSendThrottle synchronizedThrottle = new RecordingSynchronizedSendThrottle();
 		this.jmsTemplateHelper.setSynchronizedSendThrottle(synchronizedThrottle);
 		this.jmsTemplate.setSessionTransacted(true);
+		this.startTransaction();
+		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "committed").withThrottleSynchronized(true));
+		this.completeTransaction(true);
+		Assertions.assertEquals(0, synchronizedThrottle.releases);
+		Assertions.assertTrue(synchronizedThrottle.acquiredKeys.contains(JmsSendThrottleTest.DESTINATION + "\u0000committed"));
+
 		this.startTransaction();
 		this.jmsTemplateHelper.send(this.jmsTemplate, this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true));
 		this.completeTransaction(false);
@@ -419,7 +433,7 @@ public class JmsSendThrottleTest {
 		Assertions.assertThrows(UncategorizedJmsException.class, () -> this.jmsTemplateHelper.send(this.jmsTemplate,
 				this.buildMessage(JmsSendThrottleTest.DESTINATION, "key").withThrottleSynchronized(true)));
 		Assertions.assertEquals(2, synchronizedThrottle.releases);
-		Assertions.assertTrue(synchronizedThrottle.acquiredKeys.isEmpty());
+		Assertions.assertEquals(List.of(JmsSendThrottleTest.DESTINATION + "\u0000committed"), synchronizedThrottle.acquiredKeys);
 	}
 
 }

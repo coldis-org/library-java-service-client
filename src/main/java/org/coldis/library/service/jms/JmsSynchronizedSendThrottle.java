@@ -19,6 +19,10 @@ public interface JmsSynchronizedSendThrottle {
 
 		/**
 		 * Gives the send back, so the key may be sent again within the interval.
+		 * Releases only this reservation's own send, at most once: it does nothing
+		 * when the key was acquired again since, or was already released. Callers
+		 * may call it more than once (a failed transactional send releases on the
+		 * failure and again on the rollback).
 		 */
 		void release();
 
