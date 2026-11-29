@@ -5,10 +5,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import org.coldis.library.cache.Throttle;
 import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.service.jms.ArtemisJmsTemplateHelper;
 import org.coldis.library.service.jms.JmsMessage;
-import org.coldis.library.service.jms.JmsSynchronizedSendThrottle;
 import org.coldis.library.service.jms.MicrometerJmsSendThrottleMetrics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -319,7 +319,7 @@ public class JmsSendThrottleTest {
 	 * Synchronized throttle that records its keys, lets each key through once and
 	 * counts the releases.
 	 */
-	private static class RecordingSynchronizedSendThrottle implements JmsSynchronizedSendThrottle {
+	private static class RecordingSynchronizedSendThrottle implements Throttle {
 
 		/** Keys acquired. */
 		private final List<String> acquiredKeys = new CopyOnWriteArrayList<>();
@@ -331,7 +331,7 @@ public class JmsSendThrottleTest {
 		private int releases;
 
 		/**
-		 * @see org.coldis.library.service.jms.JmsSynchronizedSendThrottle#tryAcquire(java.lang.String,
+		 * @see org.coldis.library.cache.Throttle#tryAcquire(java.lang.String,
 		 *      java.time.Duration)
 		 */
 		@Override
