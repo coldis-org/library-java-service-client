@@ -89,7 +89,8 @@ public class JmsMessage<MessageType> {
 	 * instances that share a database, instead of local to this instance. Null
 	 * takes the default ({@code org.coldis.library.service.jms.send-throttle.synchronized},
 	 * false). Without a synchronized throttle available (no database), the send
-	 * is throttled locally (warned once per destination). A synchronized key is
+	 * is throttled locally (warned once per destination). The synchronized throttle is the
+	 * {@code jmsSynchronizedSendThrottle} bean (an {@code org.coldis.library.cache.Throttle}). A synchronized key is
 	 * shared with the other instances (stored hashed, kept in memory as is until
 	 * it expires): build throttle keys from internal identifiers, never from
 	 * personal data.
