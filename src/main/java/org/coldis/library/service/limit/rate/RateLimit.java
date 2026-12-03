@@ -41,6 +41,18 @@ public @interface RateLimit {
 	boolean resetOnBlock() default true;
 
 	/**
+	 * Whether a block ends with the window that reached the limit instead of a
+	 * full backoff after the moment the limit was reached. When true, a backoff
+	 * at least as long as the period (the default backoff) counts from the start
+	 * of that window (its oldest execution), so a breach late in the window does
+	 * not push the window forward; a shorter backoff still counts from the
+	 * breach. With resetOnBlock, up to about twice the limit may pass within one
+	 * period, so keep it off for limits that guard against abuse (logins, codes
+	 * sent). Off by default.
+	 */
+	boolean blockUntilWindowEnd() default false;
+
+	/**
 	 * Limit for the period.
 	 */
 	String limit();

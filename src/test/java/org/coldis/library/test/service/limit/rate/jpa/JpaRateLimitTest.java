@@ -149,6 +149,24 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 	}
 
 	/**
+	 * @see AbstractRateLimitTest#rateLimitWithKey3(String)
+	 */
+	@Override
+	@RateLimit(
+			limit = "100",
+			period = "1",
+			limiter = "jpaRateLimiter",
+			bufferSize = "10",
+			bufferDuration = "1",
+			blockUntilWindowEnd = true,
+			errorType = IntegrationException.class
+	)
+	protected void rateLimitWithKey3(
+			@RateLimitKey
+			final String key) {
+	}
+
+	/**
 	 * @see AbstractRateLimitTest#rateLimitWithKey2(String, String)
 	 */
 	@Override

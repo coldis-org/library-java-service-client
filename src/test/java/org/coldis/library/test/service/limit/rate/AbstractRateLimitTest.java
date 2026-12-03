@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Random;
 
+import org.coldis.library.exception.IntegrationException;
 import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.service.AbstractServiceTest;
@@ -82,6 +83,13 @@ public abstract class AbstractRateLimitTest extends AbstractServiceTest {
 	 * @param arg Extra argument.
 	 */
 	protected abstract void rateLimitWithKey2(String key, String arg) throws Exception;
+
+	/**
+	 * Rate limited method with key 3 (limit=100, period=1s, blockUntilWindowEnd).
+	 *
+	 * @param key Rate limit key.
+	 */
+	protected abstract void rateLimitWithKey3(String key) throws Exception;
 
 	/**
 	 * Tests the rate limit.
@@ -190,6 +198,40 @@ public abstract class AbstractRateLimitTest extends AbstractServiceTest {
 			}
 		}
 
+	}
+
+	/**
+	 * Tests, through the rate limited method (and, for the JPA limiter, the
+	 * buffered flush to the stored state), that with blockUntilWindowEnd the
+	 * block ends with the window that reached the limit, not a period after the
+	 * breach.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testRateLimitBlockEndsWithTheWindow() throws Exception {
+		// Starts at a bucket boundary, so the window start is exactly the base, and
+		// uses its own key, so no other test's state counts.
+		final long base = ((DateTimeHelper.getClock().millis() / 1000) + 1) * 1000;
+		DateTimeHelper.setClock(Clock.fixed(Instant.ofEpochMilli(base), ZoneOffset.UTC));
+		final String key = "window-" + base;
+
+		// Opens the window, then reaches the limit (100/1s) 800ms later.
+		this.rateLimitWithKey3(key);
+		TestHelper.moveClockBy(Duration.ofMillis(800));
+		for (Integer count = 2; count <= 100; count++) {
+			this.rateLimitWithKey3(key);
+		}
+		Assertions.assertThrows(IntegrationException.class, () -> this.rateLimitWithKey3(key));
+
+		// Still blocked just before the window ends (base + 1s).
+		TestHelper.moveClockBy(Duration.ofMillis(199));
+		Assertions.assertThrows(IntegrationException.class, () -> this.rateLimitWithKey3(key));
+
+		// Released right after the window ends, long before a period after the
+		// breach (base + 1.8s).
+		TestHelper.moveClockBy(Duration.ofMillis(2));
+		this.rateLimitWithKey3(key);
 	}
 
 }

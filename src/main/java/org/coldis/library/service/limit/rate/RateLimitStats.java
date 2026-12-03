@@ -72,6 +72,12 @@ public class RateLimitStats implements Typable {
 	private Boolean resetOnBlock;
 
 	/**
+	 * Whether a block ends with the window that reached the limit instead of a
+	 * full backoff after the breach.
+	 */
+	private Boolean blockUntilWindowEnd;
+
+	/**
 	 * No arguments constructor.
 	 */
 	public RateLimitStats() {
@@ -288,6 +294,71 @@ public class RateLimitStats implements Typable {
 	}
 
 	/**
+	 * Gets the resetOnBlock.
+	 *
+	 * @return The resetOnBlock.
+	 */
+	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
+	public Boolean getResetOnBlock() {
+		// Resets the counter on block by default.
+		this.resetOnBlock = (this.resetOnBlock == null ? Boolean.TRUE : this.resetOnBlock);
+		return this.resetOnBlock;
+	}
+
+	/**
+	 * Sets the resetOnBlock.
+	 *
+	 * @param resetOnBlock New resetOnBlock.
+	 */
+	public void setResetOnBlock(
+			final Boolean resetOnBlock) {
+		this.resetOnBlock = resetOnBlock;
+	}
+
+	/**
+	 * Gets the blockUntilWindowEnd.
+	 *
+	 * @return The blockUntilWindowEnd.
+	 */
+	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
+	public Boolean getBlockUntilWindowEnd() {
+		// Counts the block from the breach by default.
+		this.blockUntilWindowEnd = (this.blockUntilWindowEnd == null ? Boolean.FALSE : this.blockUntilWindowEnd);
+		return this.blockUntilWindowEnd;
+	}
+
+	/**
+	 * Sets the blockUntilWindowEnd.
+	 *
+	 * @param blockUntilWindowEnd New blockUntilWindowEnd.
+	 */
+	public void setBlockUntilWindowEnd(
+			final Boolean blockUntilWindowEnd) {
+		this.blockUntilWindowEnd = blockUntilWindowEnd;
+	}
+
+	/**
+	 * Gets the moment a block starting now ends. By default the backoff counts
+	 * from the breach (now). With blockUntilWindowEnd, a backoff at least as long
+	 * as the period counts from the start of the window (the oldest bucket still
+	 * in it), so a breach does not push the window forward: the caller is
+	 * released when the window that reached the limit ends. A backoff shorter
+	 * than the period is an explicit cool-down and always counts from the breach.
+	 *
+	 * @param  now Current time.
+	 * @return     The moment the block ends.
+	 */
+	protected long calculateLimitedUntil(
+			final long now) {
+		final long backoff = this.toDurationUnit(this.getBackoffPeriod());
+		final TreeMap<Long, Long> currentBuckets = this.getBuckets();
+		final boolean anchoredToWindowStart = this.getBlockUntilWindowEnd() && (backoff >= this.toDurationUnit(this.getPeriod()))
+				&& !currentBuckets.isEmpty();
+		final long blockStart = (anchoredToWindowStart ? currentBuckets.firstKey() * this.toDurationUnit(this.getEffectiveBucketDuration()) : now);
+		return blockStart + backoff;
+	}
+
+	/**
 	 * Gets the limitedUntil.
 	 *
 	 * @return The limitedUntil.
@@ -300,10 +371,9 @@ public class RateLimitStats implements Typable {
 		if (this.limitedUntil == null) {
 			final long count = this.getCount();
 			if (count >= this.getLimit()) {
-				// Anchors the backoff to the moment the limit was breached (now), not to
-				// the window/oldest-bucket start, so the caller is always blocked for the
-				// full backoff period.
-				this.limitedUntil = now + this.toDurationUnit(this.getBackoffPeriod());
+				// Must be calculated before the window is cleared, as it may count from
+				// the window start.
+				this.limitedUntil = this.calculateLimitedUntil(now);
 				// Clears the window on block so the caller is released cleanly once
 				// the backoff elapses, instead of being re-blocked by counts that
 				// still linger inside the sliding window.
@@ -325,28 +395,6 @@ public class RateLimitStats implements Typable {
 	public void setLimitedUntil(
 			final Long limitedUntil) {
 		this.limitedUntil = limitedUntil;
-	}
-
-	/**
-	 * Gets the resetOnBlock.
-	 *
-	 * @return The resetOnBlock.
-	 */
-	@JsonView({ ModelView.Persistent.class, ModelView.Public.class })
-	public Boolean getResetOnBlock() {
-		// Resets the counter on block by default.
-		this.resetOnBlock = (this.resetOnBlock == null ? Boolean.TRUE : this.resetOnBlock);
-		return this.resetOnBlock;
-	}
-
-	/**
-	 * Sets the resetOnBlock.
-	 *
-	 * @param resetOnBlock New resetOnBlock.
-	 */
-	public void setResetOnBlock(
-			final Boolean resetOnBlock) {
-		this.resetOnBlock = resetOnBlock;
 	}
 
 	/**

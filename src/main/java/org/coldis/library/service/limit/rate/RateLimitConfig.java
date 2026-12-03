@@ -49,6 +49,11 @@ public class RateLimitConfig {
 	private Boolean resetOnBlock;
 
 	/**
+	 * Whether a block ends with the window that reached the limit.
+	 */
+	private Boolean blockUntilWindowEnd;
+
+	/**
 	 * No arguments constructor.
 	 */
 	public RateLimitConfig() {
@@ -74,6 +79,31 @@ public class RateLimitConfig {
 			final Duration bufferDuration,
 			final Duration bucket,
 			final Boolean resetOnBlock) {
+		this(limit, period, backoffPeriod, bufferSize, bufferDuration, bucket, resetOnBlock, null);
+	}
+
+	/**
+	 * Constructor.
+	 *
+	 * @param limit               Limit.
+	 * @param period              Period.
+	 * @param backoffPeriod       Backoff period.
+	 * @param bufferSize          Buffer size.
+	 * @param bufferDuration      Buffer duration.
+	 * @param bucket              Bucket duration.
+	 * @param resetOnBlock        Whether to reset the counter on block.
+	 * @param blockUntilWindowEnd Whether a block ends with the window that
+	 *                                reached the limit.
+	 */
+	public RateLimitConfig(
+			final Long limit,
+			final Duration period,
+			final Duration backoffPeriod,
+			final Integer bufferSize,
+			final Duration bufferDuration,
+			final Duration bucket,
+			final Boolean resetOnBlock,
+			final Boolean blockUntilWindowEnd) {
 		this.limit = limit;
 		this.period = period;
 		this.backoffPeriod = backoffPeriod;
@@ -81,6 +111,7 @@ public class RateLimitConfig {
 		this.bufferDuration = bufferDuration;
 		this.bucket = bucket;
 		this.resetOnBlock = resetOnBlock;
+		this.blockUntilWindowEnd = blockUntilWindowEnd;
 	}
 
 	/**
@@ -218,6 +249,26 @@ public class RateLimitConfig {
 	public void setResetOnBlock(
 			final Boolean resetOnBlock) {
 		this.resetOnBlock = resetOnBlock;
+	}
+
+	/**
+	 * Gets the blockUntilWindowEnd.
+	 *
+	 * @return The blockUntilWindowEnd.
+	 */
+	public Boolean getBlockUntilWindowEnd() {
+		this.blockUntilWindowEnd = (this.blockUntilWindowEnd == null ? Boolean.FALSE : this.blockUntilWindowEnd);
+		return this.blockUntilWindowEnd;
+	}
+
+	/**
+	 * Sets the blockUntilWindowEnd.
+	 *
+	 * @param blockUntilWindowEnd New blockUntilWindowEnd.
+	 */
+	public void setBlockUntilWindowEnd(
+			final Boolean blockUntilWindowEnd) {
+		this.blockUntilWindowEnd = blockUntilWindowEnd;
 	}
 
 }
