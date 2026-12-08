@@ -14,7 +14,6 @@ import org.coldis.library.exception.IntegrationException;
 import org.coldis.library.service.client.GenericRestServiceClient;
 import org.coldis.library.test.service.AbstractServiceTest;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -108,14 +107,6 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 	}
 
 	/**
-	 * Puts the default status codes that get no default retry in back.
-	 */
-	@AfterEach
-	public void restoreNoRetryStatusCodes() {
-		BusinessException.setNoRetryStatusCodes(null);
-	}
-
-	/**
 	 * Calls the server and gets the business exception it raises.
 	 *
 	 * @param  path Path (status and query).
@@ -133,7 +124,7 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 	 * default retry in.
 	 */
 	@Test
-	@DisplayName("A remote 400 or 404 gets no retry in, a 409 gets 30 seconds, and a numeric Retry-After wins, even on a 404")
+	@DisplayName("A remote 400 or 404 gets no retry in, a 409 gets 30 seconds, and a numeric Retry-After wins, even on a 400 or 404")
 	public void testRemoteClientErrorRetryIn() {
 		final BusinessException badRequest = this.getBusinessException("400");
 		Assertions.assertEquals(400, badRequest.getStatusCode());
@@ -142,6 +133,7 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 		Assertions.assertEquals(404, notFound.getStatusCode());
 		Assertions.assertNull(notFound.getRetryIn());
 		Assertions.assertEquals(Duration.ofSeconds(7), this.getBusinessException("404?retry-after=7").getRetryIn());
+		Assertions.assertEquals(Duration.ofSeconds(2), this.getBusinessException("400?retry-after=2").getRetryIn());
 		final BusinessException conflict = this.getBusinessException("409");
 		Assertions.assertEquals(409, conflict.getStatusCode());
 		Assertions.assertEquals(Duration.ofSeconds(30), conflict.getRetryIn());
@@ -150,6 +142,8 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 		// A non-numeric Retry-After (as an HTTP date) falls back to the status default.
 		Assertions.assertEquals(Duration.ofSeconds(30), this.getBusinessException("409?retry-after=soon").getRetryIn());
 		Assertions.assertNull(this.getBusinessException("404?retry-after=soon").getRetryIn());
+		// A number too long for a long counts as not numeric.
+		Assertions.assertEquals(Duration.ofSeconds(30), this.getBusinessException("409?retry-after=99999999999999999999").getRetryIn());
 	}
 
 	/**
