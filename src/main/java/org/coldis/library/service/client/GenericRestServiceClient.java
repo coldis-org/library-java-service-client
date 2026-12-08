@@ -133,6 +133,31 @@ public class GenericRestServiceClient {
 	}
 
 	/**
+	 * Gets the retry in of a business exception from a remote 4xx: the numeric
+	 * {@code Retry-After} header when the server sent one (seconds; a negative one,
+	 * as the coldis exception handler sends for an exception not worth retrying,
+	 * for none), else the default retry in for the status
+	 * ({@link BusinessException#getDefaultRetryIn(Integer)}).
+	 *
+	 * @param  statusCode        Response status code.
+	 * @param  retryAfterHeaders {@code Retry-After} header values ({@code null} for
+	 *                               none).
+	 * @return                   The retry in ({@code null} for not worth retrying).
+	 */
+	protected Duration getBusinessExceptionRetryIn(
+			final Integer statusCode,
+			final List<String> retryAfterHeaders) {
+		final String retryAfter = (CollectionUtils.isEmpty(retryAfterHeaders) ? null : StringUtils.trim(retryAfterHeaders.get(0)));
+		Duration retryIn = BusinessException.getDefaultRetryIn(statusCode);
+		// If the server sent a numeric retry after, it wins.
+		if ((retryAfter != null) && NumberUtils.isDigits(StringUtils.removeStart(retryAfter, "-"))) {
+			final Long retryAfterSeconds = Long.parseLong(retryAfter);
+			retryIn = (retryAfterSeconds < 0 ? null : Duration.ofSeconds(retryAfterSeconds));
+		}
+		return retryIn;
+	}
+
+	/**
 	 * Adds another headers entry to an existing one.
 	 *
 	 * @param  headers    Existent headers.
@@ -318,7 +343,7 @@ public class GenericRestServiceClient {
 			exceptionResponse = httpException.getResponseBodyAsString();
 			final HttpHeaders responseHeaders = httpException.getResponseHeaders();
 			final List<String> retryAfterHeaders = (responseHeaders != null ? responseHeaders.get(HttpHeaders.RETRY_AFTER) : null);
-			final Duration retryIn = (CollectionUtils.isEmpty(retryAfterHeaders) ? BusinessException.DEFAULT_RETRY_IN
+			final Duration integrationRetryIn = (CollectionUtils.isEmpty(retryAfterHeaders) ? IntegrationException.DEFAULT_RETRY_IN
 					: (NumberUtils.isDigits(retryAfterHeaders.get(0)) ? Duration.ofSeconds(Long.parseLong(retryAfterHeaders.get(0))) : null));
 			// Exception messages.
 			SimpleMessage[] exceptionMessages = null;
@@ -337,13 +362,14 @@ public class GenericRestServiceClient {
 			// If the exception status code is for a client error.
 			if (this.isBusinessExceptionStatusCodes(httpException)) {
 				// Throws a business exception with the exception messages.
-				throw new BusinessException(Arrays.asList(exceptionMessages), httpException.getStatusCode().value(), retryIn, httpException);
+				throw new BusinessException(Arrays.asList(exceptionMessages), httpException.getStatusCode().value(),
+						this.getBusinessExceptionRetryIn(httpException.getStatusCode().value(), retryAfterHeaders), httpException);
 			}
 			// If the exception status code is not for bad request.
 			else {
 				// Throws an integration exception with the exception messages.
 				throw new IntegrationException(new SimpleMessage(exceptionMessages[0].getCode(), exceptionMessages[0].getContent()),
-						httpException.getStatusCode().value(), retryIn, httpException);
+						httpException.getStatusCode().value(), integrationRetryIn, httpException);
 			}
 		}
 		// For every other exception.
