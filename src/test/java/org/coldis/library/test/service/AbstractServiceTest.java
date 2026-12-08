@@ -1,6 +1,7 @@
 package org.coldis.library.test.service;
 
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.coldis.library.exception.BusinessException;
 import org.coldis.library.helper.ReflectionHelper;
 import org.coldis.library.service.client.ServiceClientConcurrencyLimiter;
 import org.coldis.library.service.client.ServiceClientEndpointBalancer;
@@ -114,7 +115,8 @@ public abstract class AbstractServiceTest extends TestHelper {
 	/**
 	 * Puts the runtime test switches back to their defaults before each test, and
 	 * makes the balancer forget the requests and failures of earlier tests, the
-	 * resolver the last endpoint lists, and the concurrency limiter what it learnt.
+	 * resolver the last endpoint lists, and the concurrency limiter what it learnt;
+	 * puts the business exception no-retry status codes back to the default.
 	 */
 	@BeforeEach
 	public void beforeEach() {
@@ -124,6 +126,7 @@ public abstract class AbstractServiceTest extends TestHelper {
 		this.serviceClientEndpointResolver.clear();
 		this.serviceClientConcurrencyLimiter.clear();
 		this.serviceClientRequestDeadlinePolicy.setEnabled(true);
+		BusinessException.setNoRetryStatusCodes(null);
 	}
 
 }
