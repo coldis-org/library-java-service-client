@@ -76,6 +76,7 @@ public class LocalRateLimiter implements RateLimiter {
 			executions.setBackoffPeriod(config.getBackoffPeriod());
 			executions.setBucketDuration(config.getBucket());
 			executions.setResetOnBlock(config.getResetOnBlock());
+			executions.setBlockUntilWindowEnd(config.getBlockUntilWindowEnd());
 			executions.checkLimit(name + (org.apache.commons.lang3.StringUtils.isNotBlank(key) ? "-" + key : ""));
 		}
 	}
