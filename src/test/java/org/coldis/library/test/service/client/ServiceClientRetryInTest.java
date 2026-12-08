@@ -25,6 +25,7 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -61,6 +62,12 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 	@Autowired
 	@Qualifier(value = "restServiceClient")
 	private GenericRestServiceClient serviceClient;
+
+	/**
+	 * Object mapper.
+	 */
+	@Autowired
+	private ObjectMapper objectMapper;
 
 	/**
 	 * Answers a request.
@@ -160,11 +167,41 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 	}
 
 	/**
+	 * Tests that a client overriding the business exception retry in hook gets its
+	 * own retry in.
+	 */
+	@Test
+	@DisplayName("A client overriding getBusinessExceptionRetryIn decides the remote 4xx retry in")
+	public void testRemoteClientErrorRetryInOverride() {
+		final GenericRestServiceClient overridingClient = new GenericRestServiceClient() {
+
+			{
+				this.setObjectMapper(ServiceClientRetryInTest.this.objectMapper);
+			}
+
+			@Override
+			protected Duration getBusinessExceptionRetryIn(
+					final Integer statusCode,
+					final List<String> retryAfterHeaders) {
+				return Duration.ofSeconds(5);
+			}
+
+		};
+		overridingClient.setRestTemplate(this.serviceClient.getRestTemplate());
+		overridingClient.setFailoverExecutor(this.serviceClient.getFailoverExecutor());
+		final BusinessException notFound = Assertions.assertThrows(BusinessException.class, () -> overridingClient.executeOperation(
+				List.of("http://localhost:" + ServiceClientRetryInTest.SERVER.getAddress().getPort()), "/404", HttpMethod.GET, null, null, null,
+				ServiceClientRetryInTest.STRING_RESPONSE, null));
+		Assertions.assertEquals(404, notFound.getStatusCode());
+		Assertions.assertEquals(Duration.ofSeconds(5), notFound.getRetryIn());
+	}
+
+	/**
 	 * Tests that remote 5xx still raise integration exceptions with the default
 	 * retry in.
 	 */
 	@Test
-	@DisplayName("A remote 5xx still raises an integration exception with 30 seconds, or the numeric Retry-After")
+	@DisplayName("A remote 5xx still raises an integration exception with 30 seconds, the numeric Retry-After, or none for a non-numeric one")
 	public void testRemoteServerErrorRetryIn() {
 		final List<String> endpoints = List.of("http://localhost:" + ServiceClientRetryInTest.SERVER.getAddress().getPort());
 		final IntegrationException serverError = Assertions.assertThrows(IntegrationException.class, () -> this.serviceClient.executeOperation(endpoints,
@@ -173,6 +210,13 @@ public class ServiceClientRetryInTest extends AbstractServiceTest {
 		final IntegrationException serverErrorWithRetryAfter = Assertions.assertThrows(IntegrationException.class, () -> this.serviceClient
 				.executeOperation(endpoints, "/500?retry-after=3", HttpMethod.GET, null, null, null, ServiceClientRetryInTest.STRING_RESPONSE, null));
 		Assertions.assertEquals(Duration.ofSeconds(3), serverErrorWithRetryAfter.getRetryIn());
+		// A non-numeric, negative or overflowing Retry-After means none (no failure parsing it).
+		for (final String retryAfter : List.of("soon", "-1", "99999999999999999999")) {
+			final IntegrationException serverErrorWithInvalidRetryAfter = Assertions.assertThrows(IntegrationException.class, () -> this.serviceClient
+					.executeOperation(endpoints, "/500?retry-after=" + retryAfter, HttpMethod.GET, null, null, null, ServiceClientRetryInTest.STRING_RESPONSE, null));
+			Assertions.assertEquals(500, serverErrorWithInvalidRetryAfter.getStatusCode());
+			Assertions.assertNull(serverErrorWithInvalidRetryAfter.getRetryIn(), retryAfter);
+		}
 	}
 
 }

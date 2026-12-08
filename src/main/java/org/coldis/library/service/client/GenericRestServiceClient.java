@@ -133,6 +133,31 @@ public class GenericRestServiceClient {
 	}
 
 	/**
+	 * Parses the numeric {@code Retry-After} header (seconds).
+	 *
+	 * @param  retryAfterHeaders {@code Retry-After} header values ({@code null} for
+	 *                               none).
+	 * @return                   The retry after seconds (negative as sent), or
+	 *                           {@code null} if there is no header or it is not an
+	 *                           integer a long holds (as an HTTP date).
+	 */
+	private static Long parseRetryAfterSeconds(
+			final List<String> retryAfterHeaders) {
+		final String retryAfter = (CollectionUtils.isEmpty(retryAfterHeaders) ? null : StringUtils.trim(retryAfterHeaders.get(0)));
+		Long retryAfterSeconds = null;
+		// If the header is an integer, parses it (null if a long does not hold it).
+		if ((retryAfter != null) && NumberUtils.isDigits(StringUtils.removeStart(retryAfter, "-"))) {
+			try {
+				retryAfterSeconds = Long.valueOf(retryAfter);
+			}
+			catch (final NumberFormatException exception) {
+				GenericRestServiceClient.LOGGER.debug("Retry-After header too long for a long: {}.", retryAfter, exception);
+			}
+		}
+		return retryAfterSeconds;
+	}
+
+	/**
 	 * Gets the retry in of a business exception from a remote 4xx: the numeric
 	 * {@code Retry-After} header when the server sent one (seconds; a negative one,
 	 * as the coldis exception handler sends for an exception not worth retrying,
@@ -149,15 +174,35 @@ public class GenericRestServiceClient {
 	protected Duration getBusinessExceptionRetryIn(
 			final Integer statusCode,
 			final List<String> retryAfterHeaders) {
-		final String retryAfter = (CollectionUtils.isEmpty(retryAfterHeaders) ? null : StringUtils.trim(retryAfterHeaders.get(0)));
-		// A retry after that is not an integer a long holds counts as not numeric.
-		final Long retryAfterSeconds = (((retryAfter != null) && NumberUtils.isDigits(StringUtils.removeStart(retryAfter, "-")))
-				? NumberUtils.toLong(retryAfter, Long.MIN_VALUE)
-				: Long.MIN_VALUE);
+		final Long retryAfterSeconds = GenericRestServiceClient.parseRetryAfterSeconds(retryAfterHeaders);
 		Duration retryIn = BusinessException.getDefaultRetryIn(statusCode);
 		// If the server sent a numeric retry after, it wins.
-		if (retryAfterSeconds != Long.MIN_VALUE) {
+		if (retryAfterSeconds != null) {
 			retryIn = (retryAfterSeconds < 0 ? null : Duration.ofSeconds(retryAfterSeconds));
+		}
+		return retryIn;
+	}
+
+	/**
+	 * Gets the retry in of an integration exception from a remote non-4xx error:
+	 * {@link IntegrationException#DEFAULT_RETRY_IN} with no {@code Retry-After}
+	 * header, the header seconds when it is a non-negative integer, else none.
+	 *
+	 * @param  retryAfterHeaders {@code Retry-After} header values ({@code null} for
+	 *                               none).
+	 * @return                   The retry in ({@code null} for not worth retrying).
+	 */
+	protected Duration getIntegrationExceptionRetryIn(
+			final List<String> retryAfterHeaders) {
+		final Long retryAfterSeconds = GenericRestServiceClient.parseRetryAfterSeconds(retryAfterHeaders);
+		Duration retryIn = null;
+		// Without the header, the default retry in.
+		if (CollectionUtils.isEmpty(retryAfterHeaders)) {
+			retryIn = IntegrationException.DEFAULT_RETRY_IN;
+		}
+		// With a non-negative numeric header, its seconds.
+		else if ((retryAfterSeconds != null) && (retryAfterSeconds >= 0)) {
+			retryIn = Duration.ofSeconds(retryAfterSeconds);
 		}
 		return retryIn;
 	}
@@ -371,10 +416,8 @@ public class GenericRestServiceClient {
 			// If the exception status code is not for bad request.
 			else {
 				// Throws an integration exception with the exception messages.
-				final Duration integrationRetryIn = (CollectionUtils.isEmpty(retryAfterHeaders) ? IntegrationException.DEFAULT_RETRY_IN
-						: (NumberUtils.isDigits(retryAfterHeaders.get(0)) ? Duration.ofSeconds(Long.parseLong(retryAfterHeaders.get(0))) : null));
 				throw new IntegrationException(new SimpleMessage(exceptionMessages[0].getCode(), exceptionMessages[0].getContent()),
-						httpException.getStatusCode().value(), integrationRetryIn, httpException);
+						httpException.getStatusCode().value(), this.getIntegrationExceptionRetryIn(retryAfterHeaders), httpException);
 			}
 		}
 		// For every other exception.
