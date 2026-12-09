@@ -1,8 +1,14 @@
 package org.coldis.library.test.service.limit.rate.jpa;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.coldis.library.exception.BusinessException;
 import org.coldis.library.exception.IntegrationException;
@@ -20,12 +26,14 @@ import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.service.limit.rate.AbstractRateLimitTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * JPA rate limit test.
@@ -37,6 +45,12 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 	 */
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	/**
+	 * Transaction manager.
+	 */
+	@Autowired
+	private PlatformTransactionManager transactionManager;
 
 	/**
 	 * Rate limiter that only records the limits it is asked to check.
@@ -466,6 +480,83 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 		// Back to this context's limiter.
 		this.rateLimit1();
 		Assertions.assertEquals(1, recordingRateLimiter.checkedLimits.size());
+	}
+
+	/**
+	 * Tests that two instances creating the entry of a new key at the same time
+	 * both count the call: the one whose insert lost the race used to fail on a
+	 * null entry (its transaction aborted by the duplicate key), so the call was
+	 * neither counted nor let through.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Two limiter instances creating the entry of the same new key at once both count the call")
+	public void testTwoInstancesCreatingTheSameEntryAtOnce() throws Exception {
+		final JpaRateLimiter otherInstance = new JpaRateLimiter(this.transactionManager);
+		this.applicationContext.getAutowireCapableBeanFactory().autowireBean(otherInstance);
+		// Buffers of one call: each instance writes the entry on its first call.
+		final RateLimitConfig config = new RateLimitConfig(100L, Duration.ofMinutes(1), Duration.ofMinutes(1), 1, Duration.ofMillis(1),
+				Duration.ofSeconds(1), true);
+		final List<String> failures = new CopyOnWriteArrayList<>();
+		final ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			for (Integer keyIndex = 0; keyIndex < 100; keyIndex++) {
+				final String key = "racing-" + keyIndex;
+				final CyclicBarrier start = new CyclicBarrier(2);
+				final List<Future<Object>> checks = new ArrayList<>();
+				for (final JpaRateLimiter instance : List.of(this.jpaRateLimiter, otherInstance)) {
+					checks.add(executor.submit(() -> {
+						start.await();
+						instance.checkLimit("racing-entry", key, config);
+						return null;
+					}));
+				}
+				for (final Future<Object> check : checks) {
+					try {
+						check.get();
+					}
+					catch (final ExecutionException exception) {
+						failures.add(exception.getCause().getClass().getName());
+					}
+				}
+			}
+		}
+		finally {
+			executor.shutdownNow();
+		}
+		Assertions.assertEquals(List.of(), failures);
+		// Each key holds both calls once written: one per instance, none lost to the race.
+		this.jpaRateLimiter.flushAllBuffers();
+		otherInstance.flushAllBuffers();
+		Assertions.assertEquals(List.of(), this.jdbcTemplate.queryForList("""
+				SELECT entry.key FROM rate_limit entry WHERE entry.name = 'racing-entry'
+				AND (SELECT COALESCE(SUM(CAST(bucket.value AS BIGINT)), 0) FROM jsonb_each_text(entry.buckets) AS bucket) <> 2""", String.class));
+		Assertions.assertEquals(100L,
+				this.jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rate_limit WHERE name = 'racing-entry'", Long.class));
+	}
+
+	/**
+	 * Tests that a call without a key is counted under the empty key, the key
+	 * the entry is stored with.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A call without a key is counted under the empty key")
+	public void testNullKeyIsCountedUnderTheEmptyKey() throws Exception {
+		final RateLimitConfig config = new RateLimitConfig(100L, Duration.ofMinutes(1), Duration.ofMinutes(1), 1, Duration.ofMillis(1),
+				Duration.ofSeconds(1), true);
+		this.jpaRateLimiter.checkLimit("null-key-entry", null, config);
+		TestHelper.moveClockBy(Duration.ofMillis(2));
+		this.jpaRateLimiter.checkLimit("null-key-entry", null, config);
+		TestHelper.moveClockBy(Duration.ofMillis(2));
+		this.jpaRateLimiter.flushAllBuffers();
+		Assertions.assertEquals(List.of(""),
+				this.jdbcTemplate.queryForList("SELECT key FROM rate_limit WHERE name = 'null-key-entry'", String.class));
+		Assertions.assertEquals(2L, this.jdbcTemplate.queryForObject("""
+				SELECT COALESCE(SUM(CAST(bucket.value AS BIGINT)), 0) FROM rate_limit entry, jsonb_each_text(entry.buckets) AS bucket
+				WHERE entry.name = 'null-key-entry'""", Long.class));
 	}
 
 }
