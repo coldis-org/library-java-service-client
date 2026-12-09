@@ -1,8 +1,14 @@
 package org.coldis.library.test.service.limit.rate.jpa;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.coldis.library.exception.BusinessException;
 import org.coldis.library.exception.IntegrationException;
@@ -26,6 +32,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * JPA rate limit test.
@@ -37,6 +44,12 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 	 */
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	/**
+	 * Transaction manager.
+	 */
+	@Autowired
+	private PlatformTransactionManager transactionManager;
 
 	/**
 	 * Rate limiter that only records the limits it is asked to check.
@@ -466,6 +479,53 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 		// Back to this context's limiter.
 		this.rateLimit1();
 		Assertions.assertEquals(1, recordingRateLimiter.checkedLimits.size());
+	}
+
+	/**
+	 * Tests that two instances creating the entry of a new key at the same time
+	 * both count the call: the one whose insert lost the race used to fail on a
+	 * null entry (its transaction aborted by the duplicate key), so the call was
+	 * neither counted nor let through.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testTwoInstancesCreatingTheSameEntryAtOnce() throws Exception {
+		final JpaRateLimiter otherInstance = new JpaRateLimiter(this.transactionManager);
+		this.applicationContext.getAutowireCapableBeanFactory().autowireBean(otherInstance);
+		// Buffers of one call: each instance writes the entry on its first call.
+		final RateLimitConfig config = new RateLimitConfig(100L, Duration.ofMinutes(1), Duration.ofMinutes(1), 1, Duration.ofMillis(1),
+				Duration.ofSeconds(1), true);
+		final List<String> failures = new CopyOnWriteArrayList<>();
+		final ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			for (Integer keyIndex = 0; keyIndex < 100; keyIndex++) {
+				final String key = "racing-" + keyIndex;
+				final CyclicBarrier start = new CyclicBarrier(2);
+				final List<Future<Object>> checks = new ArrayList<>();
+				for (final JpaRateLimiter instance : List.of(this.jpaRateLimiter, otherInstance)) {
+					checks.add(executor.submit(() -> {
+						start.await();
+						instance.checkLimit("racing-entry", key, config);
+						return null;
+					}));
+				}
+				for (final Future<Object> check : checks) {
+					try {
+						check.get();
+					}
+					catch (final ExecutionException exception) {
+						failures.add(exception.getCause().getClass().getName());
+					}
+				}
+			}
+		}
+		finally {
+			executor.shutdownNow();
+		}
+		Assertions.assertEquals(List.of(), failures);
+		Assertions.assertEquals(100L,
+				this.jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rate_limit WHERE name = 'racing-entry'", Long.class));
 	}
 
 }

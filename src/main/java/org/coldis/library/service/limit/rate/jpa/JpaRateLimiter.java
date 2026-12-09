@@ -22,7 +22,6 @@ import jakarta.annotation.PreDestroy;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceContext;
-import jakarta.persistence.PersistenceException;
 
 /**
  * JPA-based centralized rate limiter. Uses a local buffer to reduce database
@@ -67,6 +66,11 @@ public class JpaRateLimiter implements RateLimiter {
 	 * Rate limit names seen with more than one period or bucket.
 	 */
 	private final Set<String> conflictingNames = ConcurrentHashMap.newKeySet();
+
+	/**
+	 * Creates an entry with no counts, unless one exists already.
+	 */
+	private static final String INSERT_MISSING_ENTRY = "INSERT INTO rate_limit (name, key) VALUES (:name, :key) ON CONFLICT DO NOTHING";
 
 	/**
 	 * Deletes the entries of a rate limit that are not blocked and whose newest
@@ -281,23 +285,14 @@ public class JpaRateLimiter implements RateLimiter {
 
 		final RateLimitException exception = this.transactionTemplate.execute(status -> {
 
-			// Finds or creates the entry with pessimistic lock.
-			final RateLimitEntryId id = new RateLimitEntryId(name, key);
-			RateLimitEntry dbEntry = this.entityManager.find(RateLimitEntry.class, id, LockModeType.PESSIMISTIC_WRITE);
-
-			if (dbEntry == null) {
-				dbEntry = new RateLimitEntry();
-				dbEntry.setName(name);
-				dbEntry.setKey(key);
-				try {
-					this.entityManager.persist(dbEntry);
-					this.entityManager.flush();
-				}
-				catch (final PersistenceException persistException) {
-					this.entityManager.clear();
-					dbEntry = this.entityManager.find(RateLimitEntry.class, id, LockModeType.PESSIMISTIC_WRITE);
-				}
-			}
+			// Creates the entry if missing, then finds it with pessimistic lock. The insert
+			// does nothing when another instance created it first: a failed insert would
+			// abort the transaction, and the entry could not be read in it any more.
+			final String storedKey = StringUtils.defaultString(key);
+			this.entityManager.createNativeQuery(JpaRateLimiter.INSERT_MISSING_ENTRY).setParameter("name", name).setParameter("key", storedKey)
+					.executeUpdate();
+			final RateLimitEntry dbEntry = this.entityManager.find(RateLimitEntry.class, new RateLimitEntryId(name, storedKey),
+					LockModeType.PESSIMISTIC_WRITE);
 
 			// Updates the constraints.
 			dbEntry.setLimit(config.getLimit());
