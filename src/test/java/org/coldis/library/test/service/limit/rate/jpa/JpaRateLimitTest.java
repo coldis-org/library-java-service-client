@@ -26,6 +26,7 @@ import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.service.limit.rate.AbstractRateLimitTest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -490,6 +491,7 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 	 * @throws Exception If the test fails.
 	 */
 	@Test
+	@DisplayName("Two limiter instances creating the entry of the same new key at once both count the call")
 	public void testTwoInstancesCreatingTheSameEntryAtOnce() throws Exception {
 		final JpaRateLimiter otherInstance = new JpaRateLimiter(this.transactionManager);
 		this.applicationContext.getAutowireCapableBeanFactory().autowireBean(otherInstance);
@@ -524,8 +526,37 @@ public class JpaRateLimitTest extends AbstractRateLimitTest {
 			executor.shutdownNow();
 		}
 		Assertions.assertEquals(List.of(), failures);
+		// Each key holds both calls once written: one per instance, none lost to the race.
+		this.jpaRateLimiter.flushAllBuffers();
+		otherInstance.flushAllBuffers();
+		Assertions.assertEquals(List.of(), this.jdbcTemplate.queryForList("""
+				SELECT entry.key FROM rate_limit entry WHERE entry.name = 'racing-entry'
+				AND (SELECT COALESCE(SUM(CAST(bucket.value AS BIGINT)), 0) FROM jsonb_each_text(entry.buckets) AS bucket) <> 2""", String.class));
 		Assertions.assertEquals(100L,
 				this.jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rate_limit WHERE name = 'racing-entry'", Long.class));
+	}
+
+	/**
+	 * Tests that a call without a key is counted under the empty key, the key
+	 * the entry is stored with.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A call without a key is counted under the empty key")
+	public void testNullKeyIsCountedUnderTheEmptyKey() throws Exception {
+		final RateLimitConfig config = new RateLimitConfig(100L, Duration.ofMinutes(1), Duration.ofMinutes(1), 1, Duration.ofMillis(1),
+				Duration.ofSeconds(1), true);
+		this.jpaRateLimiter.checkLimit("null-key-entry", null, config);
+		TestHelper.moveClockBy(Duration.ofMillis(2));
+		this.jpaRateLimiter.checkLimit("null-key-entry", null, config);
+		TestHelper.moveClockBy(Duration.ofMillis(2));
+		this.jpaRateLimiter.flushAllBuffers();
+		Assertions.assertEquals(List.of(""),
+				this.jdbcTemplate.queryForList("SELECT key FROM rate_limit WHERE name = 'null-key-entry'", String.class));
+		Assertions.assertEquals(2L, this.jdbcTemplate.queryForObject("""
+				SELECT COALESCE(SUM(CAST(bucket.value AS BIGINT)), 0) FROM rate_limit entry, jsonb_each_text(entry.buckets) AS bucket
+				WHERE entry.name = 'null-key-entry'""", Long.class));
 	}
 
 }

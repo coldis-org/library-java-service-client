@@ -68,9 +68,12 @@ public class JpaRateLimiter implements RateLimiter {
 	private final Set<String> conflictingNames = ConcurrentHashMap.newKeySet();
 
 	/**
-	 * Creates an entry with no counts, unless one exists already.
+	 * Creates an entry with no counts, or locks the existing one (the update
+	 * changes nothing), so a concurrent idle entry clean up cannot delete it
+	 * before it is read.
 	 */
-	private static final String INSERT_MISSING_ENTRY = "INSERT INTO rate_limit (name, key) VALUES (:name, :key) ON CONFLICT DO NOTHING";
+	private static final String INSERT_OR_LOCK_ENTRY = "INSERT INTO rate_limit (name, key) VALUES (:name, :key)"
+			+ " ON CONFLICT (name, key) DO UPDATE SET limited_until = rate_limit.limited_until";
 
 	/**
 	 * Deletes the entries of a rate limit that are not blocked and whose newest
@@ -285,11 +288,12 @@ public class JpaRateLimiter implements RateLimiter {
 
 		final RateLimitException exception = this.transactionTemplate.execute(status -> {
 
-			// Creates the entry if missing, then finds it with pessimistic lock. The insert
-			// does nothing when another instance created it first: a failed insert would
-			// abort the transaction, and the entry could not be read in it any more.
+			// Creates the entry or locks the existing one, then reads it. A plain insert of
+			// an entry another instance created first would fail and abort the transaction,
+			// and the entry could not be read in it any more. The key is stored as
+			// RateLimitEntry.getKey() stores it (a null key is the empty key).
 			final String storedKey = StringUtils.defaultString(key);
-			this.entityManager.createNativeQuery(JpaRateLimiter.INSERT_MISSING_ENTRY).setParameter("name", name).setParameter("key", storedKey)
+			this.entityManager.createNativeQuery(JpaRateLimiter.INSERT_OR_LOCK_ENTRY).setParameter("name", name).setParameter("key", storedKey)
 					.executeUpdate();
 			final RateLimitEntry dbEntry = this.entityManager.find(RateLimitEntry.class, new RateLimitEntryId(name, storedKey),
 					LockModeType.PESSIMISTIC_WRITE);
