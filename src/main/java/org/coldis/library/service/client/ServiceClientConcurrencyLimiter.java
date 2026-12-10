@@ -55,7 +55,10 @@ import org.springframework.core.env.PropertyResolver;
  * {@code BigDecimal}): they are timings on the hot path, not business values.
  * <p>
  * It also suggests a fixed limit per target, from its healthy windows over the
- * last 24 hours ({@link #getSnapshot(String)}, a gauge, and a periodic log line).
+ * last 24 hours ({@link #getSnapshot(String)}, a gauge, and a periodic log line),
+ * and tracks the age of the oldest operation in flight per target
+ * ({@link #trackOperation(Permit)}, {@link #getOldestInFlight(String)}, a
+ * gauge): a stuck call shows there before it ends.
  */
 public class ServiceClientConcurrencyLimiter {
 
@@ -281,6 +284,27 @@ public class ServiceClientConcurrencyLimiter {
 	public interface Permit {}
 
 	/**
+	 * Tracking of an operation in flight, for the age of the oldest one (see
+	 * {@link ServiceClientConcurrencyLimiter#trackOperation(Permit)}).
+	 */
+	@FunctionalInterface
+	public interface OperationTracking {
+
+		/**
+		 * Tracking that tracks nothing.
+		 */
+		OperationTracking NONE = () -> {
+			// Tracks nothing.
+		};
+
+		/**
+		 * Ends the tracking (the operation is no longer in flight).
+		 */
+		void end();
+
+	}
+
+	/**
 	 * Limit of a target: its settings and state, written by the limiter. Read by
 	 * the metrics through its {@link ServiceClientConcurrencyLimitView} (at scrape
 	 * time). The slot arrays are written by the thread closing a window and read
@@ -390,6 +414,12 @@ public class ServiceClientConcurrencyLimiter {
 		 * Failures inside the limiter.
 		 */
 		private final LongAdder errors = new LongAdder();
+
+		/**
+		 * When each tracked operation in flight started ({@link System#nanoTime()}),
+		 * by operation.
+		 */
+		private final Map<Object, Long> inFlightStarts = new ConcurrentHashMap<>();
 
 		/**
 		 * Start of the current window (written by the thread closing the window).
@@ -633,6 +663,14 @@ public class ServiceClientConcurrencyLimiter {
 		@Override
 		public int getInFlightPeak() {
 			return this.limiter.computeInFlightPeak(this, this.limiter.nanoClock.getAsLong());
+		}
+
+		/**
+		 * @see ServiceClientConcurrencyLimitView#getOldestInFlightSeconds()
+		 */
+		@Override
+		public double getOldestInFlightSeconds() {
+			return this.limiter.getOldestInFlightNanos(this) / (double) TimeUnit.SECONDS.toNanos(1);
 		}
 
 		/**
@@ -1229,6 +1267,55 @@ public class ServiceClientConcurrencyLimiter {
 			targetLimit.paddedCounters.decrementAndGet(TargetLimit.IN_FLIGHT);
 			this.closeWindowIfDue(targetLimit);
 		}
+	}
+
+	/**
+	 * Gets the age of the oldest tracked operation in flight of a target.
+	 *
+	 * @param  targetLimit Limit of the target.
+	 * @return             The age of the oldest tracked operation in flight
+	 *                     (nanoseconds; zero with none).
+	 */
+	private long getOldestInFlightNanos(
+			final TargetLimit targetLimit) {
+		final long nowNanos = this.nanoClock.getAsLong();
+		return Math.max(0, targetLimit.inFlightStarts.values().stream().mapToLong(startNanos -> nowNanos - startNanos).max().orElse(0));
+	}
+
+	/**
+	 * Tracks an operation in flight, for the age of the oldest one per target
+	 * ({@link #getOldestInFlight(String)}, and a gauge). Kept apart from
+	 * {@link #acquire(String)}, which allocates nothing: the tracking allocates a
+	 * little per operation. The failover executor tracks each operation from
+	 * just after its permit is taken until just before it is given back.
+	 *
+	 * @param  permit Permit of the operation ({@code null}, or one of a target not
+	 *                    limited, tracks nothing).
+	 * @return        The tracking, to end when the operation ends.
+	 */
+	public OperationTracking trackOperation(
+			final Permit permit) {
+		OperationTracking tracking = OperationTracking.NONE;
+		if (permit instanceof final TargetLimit targetLimit) {
+			final Object operation = new Object();
+			targetLimit.inFlightStarts.put(operation, this.nanoClock.getAsLong());
+			tracking = () -> targetLimit.inFlightStarts.remove(operation);
+		}
+		return tracking;
+	}
+
+	/**
+	 * Gets the age of the oldest tracked operation in flight of a target (see
+	 * {@link #trackOperation(Permit)}).
+	 *
+	 * @param  target Target.
+	 * @return        The age of the oldest tracked operation in flight (zero with
+	 *                none, or for a target with no limit).
+	 */
+	public Duration getOldestInFlight(
+			final String target) {
+		final TargetLimit targetLimit = (target == null ? null : this.targetLimits.get(target));
+		return Duration.ofNanos(targetLimit == null ? 0 : this.getOldestInFlightNanos(targetLimit));
 	}
 
 	/**

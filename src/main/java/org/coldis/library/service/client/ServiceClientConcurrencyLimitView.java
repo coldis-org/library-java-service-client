@@ -93,4 +93,16 @@ public interface ServiceClientConcurrencyLimitView {
 	 */
 	long getErrors();
 
+	/**
+	 * Gets the age of the oldest operation in flight (the one holding a permit for
+	 * the longest): a stuck call shows here long before it shows in the latency,
+	 * which is only measured when an attempt ends.
+	 *
+	 * @return The age of the oldest operation in flight (seconds; zero with none,
+	 *         or for a view that does not track it).
+	 */
+	default double getOldestInFlightSeconds() {
+		return 0;
+	}
+
 }

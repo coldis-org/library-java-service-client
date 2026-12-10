@@ -35,16 +35,19 @@ import org.coldis.library.service.client.ServiceClientFailoverExecutor;
 import org.coldis.library.service.client.ServiceClientPendingLeaseLimitException;
 import org.coldis.library.service.client.ServiceClientMetrics;
 import org.coldis.library.service.client.ServiceClientRequestFactory;
+import org.coldis.library.service.client.ServiceClientRetryAfterGate;
 import org.coldis.library.service.client.ServiceClientTarget;
 import org.coldis.library.test.TestHelper;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
@@ -61,6 +64,12 @@ public class ServiceClientFailoverExecutorConcurrencyLimitTest {
 	 * Target of the tests.
 	 */
 	private static final String TARGET = "ExecutorLimitTestClient";
+
+	/**
+	 * Headers of a call short-circuited by the Retry-After gate.
+	 */
+	private static final HttpHeaders SHORT_CIRCUITED_HEADERS = new HttpHeaders(
+			new LinkedMultiValueMap<>(Map.of(ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER, List.of(ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER_VALUE))));
 
 	/**
 	 * Response type.
@@ -307,16 +316,18 @@ public class ServiceClientFailoverExecutorConcurrencyLimitTest {
 		Assertions.assertNotNull(outcome.failure());
 		Assertions.assertEquals(3, attemptedUrls.size());
 		Assertions.assertEquals(List.of(1, 1, 1), inFlights);
-		Assertions.assertEquals(List.of("acquire", "attempt sample overload", "attempt sample overload", "attempt sample overload", "release"),
+		Assertions.assertEquals(List.of("acquire", "attempt no-sample overload", "attempt no-sample overload", "attempt no-sample overload", "release"),
 				limiter.events);
 		Assertions.assertEquals(0, limiter.getSnapshot(ServiceClientFailoverExecutorConcurrencyLimitTest.TARGET).orElseThrow().inFlight());
 	}
 
 	/**
 	 * What each attempt outcome feeds the limiter: a latency sample when the
-	 * target answered (any status) or did not in the read timeout; an overload
-	 * outcome for a read timeout, no pooled connection in time (or a thread
-	 * interrupted while it waited for one), 429 and 503; nothing for connect
+	 * target answered a status that is not an overload status, or did not answer
+	 * in the read timeout; an overload outcome for a read timeout, no pooled
+	 * connection in time (or a thread interrupted while it waited for one), and
+	 * 429 and 503 (with no latency sample: a fast 429 must not drag the baseline
+	 * down) or a call short-circuited by the Retry-After gate; nothing for connect
 	 * failures, a dropped connection or other failures (a cancellation with the
 	 * thread not interrupted included).
 	 */
@@ -325,8 +336,10 @@ public class ServiceClientFailoverExecutorConcurrencyLimitTest {
 		final List<ExpectedEvent> expectedEvents = List.of(new ExpectedEvent(null, "attempt sample normal"),
 				new ExpectedEvent(new HttpServerErrorException(HttpStatus.INTERNAL_SERVER_ERROR), "attempt sample normal"),
 				new ExpectedEvent(new HttpClientErrorException(HttpStatus.NOT_FOUND), "attempt sample normal"),
-				new ExpectedEvent(new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS), "attempt sample overload"),
-				new ExpectedEvent(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE), "attempt sample overload"),
+				new ExpectedEvent(new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS), "attempt no-sample overload"),
+				new ExpectedEvent(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE), "attempt no-sample overload"),
+				new ExpectedEvent(HttpClientErrorException.create(HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests", ServiceClientFailoverExecutorConcurrencyLimitTest.SHORT_CIRCUITED_HEADERS,
+						new byte[] {}, null), "attempt no-sample overload"),
 				new ExpectedEvent(new ResourceAccessException("Read timeout.", new SocketTimeoutException("Read timed out")), "attempt sample overload"),
 				new ExpectedEvent(new ResourceAccessException("Pool.", new ConnectionRequestTimeoutException("Timeout.")), "attempt no-sample overload"),
 				new ExpectedEvent(

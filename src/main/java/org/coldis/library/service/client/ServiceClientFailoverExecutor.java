@@ -103,6 +103,12 @@ import org.springframework.web.client.RestOperations;
  * {@link ServiceClientConnectionManager}) failed with nothing sent: it is
  * retried on the next endpoint (for any method), puts no endpoint in cooldown,
  * and is a pool wait overload outcome of the concurrency limit.
+ * <p>
+ * An attempt short-circuited by the {@link ServiceClientRetryAfterGate} (a 429
+ * made by the gate, no request sent; it runs inside the HTTP client, so after
+ * the deadline check and the permit) is never retried on another endpoint,
+ * puts no endpoint in or out of cooldown, and is an overload outcome (with no
+ * latency sample) of the concurrency limit, as an overload status is.
  */
 public class ServiceClientFailoverExecutor {
 
@@ -220,6 +226,12 @@ public class ServiceClientFailoverExecutor {
 		 * The endpoint answered an error status.
 		 */
 		STATUS("status"),
+
+		/**
+		 * The {@link ServiceClientRetryAfterGate} short-circuited the attempt (no
+		 * request sent: the target asked to wait).
+		 */
+		SHORT_CIRCUITED("short-circuited"),
 
 		/**
 		 * No response in the read timeout.
@@ -776,7 +788,10 @@ public class ServiceClientFailoverExecutor {
 			final Exception failure,
 			final boolean isInterruptedConnectionRequest) {
 		final FailureKind failureKind;
-		if (isInterruptedConnectionRequest || ServiceClientFailoverExecutor.isCausedBy(failure, ServiceClientFailoverExecutor.NOT_CONNECTED_FAILURES)) {
+		if (ServiceClientRetryAfterGate.isShortCircuited(failure)) {
+			failureKind = FailureKind.SHORT_CIRCUITED;
+		}
+		else if (isInterruptedConnectionRequest || ServiceClientFailoverExecutor.isCausedBy(failure, ServiceClientFailoverExecutor.NOT_CONNECTED_FAILURES)) {
 			failureKind = FailureKind.NOT_CONNECTED;
 		}
 		else if (failure instanceof RestClientResponseException) {
@@ -816,7 +831,7 @@ public class ServiceClientFailoverExecutor {
 			final boolean isIdempotent,
 			final boolean isBodyRepeatable) {
 		final boolean isRetriable;
-		if (isInterruptedConnectionRequest) {
+		if (isInterruptedConnectionRequest || (failureKind == FailureKind.SHORT_CIRCUITED)) {
 			isRetriable = false;
 		}
 		else if (failureKind == FailureKind.NOT_CONNECTED) {
@@ -842,6 +857,9 @@ public class ServiceClientFailoverExecutor {
 	 * <ul>
 	 * <li>Thread interrupted while it acquired a pooled connection: never (its
 	 * caller gave up), though nothing was sent.</li>
+	 * <li>Short-circuited by the {@link ServiceClientRetryAfterGate}: never (the
+	 * target asked to wait; its other endpoints would be asked the same), though
+	 * nothing was sent.</li>
 	 * <li>Connection never established (refused, connect timeout, no route,
 	 * unknown host, no pooled connection in time, too many requests waiting for
 	 * one): always, nothing was sent.</li>
@@ -865,6 +883,18 @@ public class ServiceClientFailoverExecutor {
 		final boolean isInterruptedConnectionRequest = ServiceClientFailoverExecutor.isInterruptedConnectionRequest(failure);
 		return this.shouldRetry(failure, ServiceClientFailoverExecutor.getFailureKind(failure, isInterruptedConnectionRequest), isInterruptedConnectionRequest,
 				isIdempotent, isBodyRepeatable);
+	}
+
+	/**
+	 * Gets if a path is an absolute URL (a scheme and a host; called as is by an
+	 * operation with no endpoint).
+	 *
+	 * @param  path Path.
+	 * @return      If the path is an absolute URL.
+	 */
+	public static boolean isAbsoluteUrl(
+			final String path) {
+		return ServiceClientFailoverExecutor.ABSOLUTE_URL.matcher(Objects.toString(path, "")).matches();
 	}
 
 	/**
@@ -919,7 +949,9 @@ public class ServiceClientFailoverExecutor {
 	 * connect timeout of a later attempt, which the time budget may have cut)
 	 * starts none; neither does any other failure (e.g. no pooled connection in
 	 * time, or a thread interrupted while it acquired one: local, not the
-	 * endpoint's).
+	 * endpoint's). An attempt short-circuited by the
+	 * {@link ServiceClientRetryAfterGate} neither starts nor ends a cooldown (the
+	 * endpoint was not called).
 	 *
 	 * @param target           Target of the call (for the metrics).
 	 * @param inFlightRequest  The attempt's request.
@@ -935,7 +967,11 @@ public class ServiceClientFailoverExecutor {
 			final Exception failure,
 			final FailureKind failureKind) {
 		final ServiceClientEndpointBalancer.CooldownReason cooldownReason;
-		if ((failure instanceof final RestClientResponseException responseFailure) && this.cooldownStatuses.contains(responseFailure.getStatusCode().value())) {
+		// Short-circuited: the endpoint was not called, so it says nothing of it.
+		if (failureKind == FailureKind.SHORT_CIRCUITED) {
+			cooldownReason = null;
+		}
+		else if ((failure instanceof final RestClientResponseException responseFailure) && this.cooldownStatuses.contains(responseFailure.getStatusCode().value())) {
 			cooldownReason = ServiceClientEndpointBalancer.CooldownReason.STATUS;
 		}
 		else if ((failure == null) || (failure instanceof RestClientResponseException)) {
@@ -1122,9 +1158,13 @@ public class ServiceClientFailoverExecutor {
 
 	/**
 	 * Records an attempt in the concurrency limit. A latency sample: the target
-	 * answered (any status), or did not in the read timeout. An overload outcome: a
-	 * read timeout, no pooled connection in time (or the thread interrupted while
-	 * it waited for one: its caller gave up on the pool), or an overload status.
+	 * answered a status that is not an overload status, or did not answer in the
+	 * read timeout. An overload outcome: a read timeout, no pooled connection in
+	 * time (or the thread interrupted while it waited for one: its caller gave up
+	 * on the pool), an overload status, or a call short-circuited by the
+	 * {@link ServiceClientRetryAfterGate} (none of these last three is a latency
+	 * sample: a fast 429 says nothing of how fast the target serves, and would
+	 * drag its baseline down).
 	 * Anything else (connect failures, a dropped connection, a connect cut by the
 	 * budget, a read timeout or pool wait cut by the request's deadline: the
 	 * caller's time, not the target's; a thread already interrupted when the
@@ -1173,8 +1213,8 @@ public class ServiceClientFailoverExecutor {
 					isOverload = false;
 				}
 				else if (failure instanceof final RestClientResponseException responseFailure) {
-					isLatencySample = true;
-					isOverload = this.concurrencyLimiter.isOverloadStatus(responseFailure.getStatusCode().value());
+					isOverload = (failureKind == FailureKind.SHORT_CIRCUITED) || this.concurrencyLimiter.isOverloadStatus(responseFailure.getStatusCode().value());
+					isLatencySample = !isOverload;
 				}
 				else if (ServiceClientFailoverExecutor.isCausedBy(failure, ServiceClientFailoverExecutor.POOL_WAIT_FAILURES)) {
 					isLatencySample = false;
@@ -1193,6 +1233,46 @@ public class ServiceClientFailoverExecutor {
 			catch (final RuntimeException exception) {
 				this.concurrencyLimiter.recordFailure(target, exception);
 			}
+		}
+	}
+
+	/**
+	 * Tracks an operation in flight in the concurrency limit (for the age of the
+	 * oldest one). A failure inside the limiter is counted and ignored.
+	 *
+	 * @param  target            Target of the operation.
+	 * @param  concurrencyPermit Permit of the operation ({@code null} for none).
+	 * @return                   The tracking.
+	 */
+	private ServiceClientConcurrencyLimiter.OperationTracking trackOperation(
+			final String target,
+			final ServiceClientConcurrencyLimiter.Permit concurrencyPermit) {
+		ServiceClientConcurrencyLimiter.OperationTracking operationTracking = ServiceClientConcurrencyLimiter.OperationTracking.NONE;
+		try {
+			operationTracking = Objects.requireNonNullElse(this.concurrencyLimiter.trackOperation(concurrencyPermit),
+					ServiceClientConcurrencyLimiter.OperationTracking.NONE);
+		}
+		catch (final RuntimeException exception) {
+			this.concurrencyLimiter.recordFailure(target, exception);
+		}
+		return operationTracking;
+	}
+
+	/**
+	 * Ends the tracking of an operation in flight. A failure inside the limiter is
+	 * counted and ignored.
+	 *
+	 * @param target            Target of the operation.
+	 * @param operationTracking Tracking of the operation.
+	 */
+	private void endOperationTracking(
+			final String target,
+			final ServiceClientConcurrencyLimiter.OperationTracking operationTracking) {
+		try {
+			operationTracking.end();
+		}
+		catch (final RuntimeException exception) {
+			this.concurrencyLimiter.recordFailure(target, exception);
 		}
 	}
 
@@ -1437,11 +1517,13 @@ public class ServiceClientFailoverExecutor {
 		final Duration firstDeadlineRemainingTime = this.deadlinePolicy.getRemainingTime();
 		this.failIfDeadlineSpent(target, method, firstDeadlineRemainingTime);
 		final ServiceClientConcurrencyLimiter.Permit concurrencyPermit = this.acquireConcurrencyPermit(target);
+		final ServiceClientConcurrencyLimiter.OperationTracking operationTracking = this.trackOperation(target, concurrencyPermit);
 		try {
 			return this.executeAttempts(endpoints, path, method, requestEntity, responseType, uriParameters, declaredIdempotent, readTimeout, restTemplate,
 					concurrencyPermit, firstDeadlineRemainingTime);
 		}
 		finally {
+			this.endOperationTracking(target, operationTracking);
 			this.releaseConcurrencyPermit(target, concurrencyPermit);
 		}
 	}

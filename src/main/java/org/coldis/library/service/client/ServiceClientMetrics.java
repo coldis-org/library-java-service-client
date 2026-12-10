@@ -1,5 +1,7 @@
 package org.coldis.library.service.client;
 
+import java.util.function.DoubleSupplier;
+
 /**
  * Metrics of the service client failover and balancing, per
  * {@link ServiceClientTarget}. Every method does nothing by default
@@ -170,6 +172,63 @@ public interface ServiceClientMetrics {
 	 */
 	default void registerConcurrencyLimit(
 			final ServiceClientConcurrencyLimitView limit) {
+		// Records nothing.
+	}
+
+	/**
+	 * Records a throttle answer (a status of the {@link ServiceClientRetryAfterGate})
+	 * received from a target.
+	 *
+	 * @param target Target (or host, see {@link ServiceClientRetryAfterGate}).
+	 * @param status Response status.
+	 * @param bucket Bucket of its {@code Retry-After} ({@code none},
+	 *                   {@code invalid}, {@code 0-10s}, {@code 10s-1m},
+	 *                   {@code 1m-5m}, {@code 5m-1h} or {@code 1h+}).
+	 */
+	default void recordRetryAfterReceived(
+			final String target,
+			final int status,
+			final String bucket) {
+		// Records nothing.
+	}
+
+	/**
+	 * Records a call the {@link ServiceClientRetryAfterGate} short-circuited (no
+	 * request sent), or would have in observe mode (the request was sent).
+	 *
+	 * @param target Target (or host).
+	 * @param mode   Mode of the gate for the target ({@code enforce}: not sent;
+	 *                   {@code observe}: sent).
+	 */
+	default void recordRetryAfterShortCircuited(
+			final String target,
+			final String mode) {
+		// Records nothing.
+	}
+
+	/**
+	 * Records the probe of a target whose {@code Retry-After} hold ended (the one
+	 * request let through until it answers).
+	 *
+	 * @param target Target (or host).
+	 */
+	default void recordRetryAfterProbe(
+			final String target) {
+		// Records nothing.
+	}
+
+	/**
+	 * Registers the gauge of the time a target is still held by the
+	 * {@link ServiceClientRetryAfterGate} (read at scrape time). Called once per
+	 * target, when its gate is created.
+	 *
+	 * @param target           Target (or host).
+	 * @param throttledSeconds Time the target is still held (seconds; zero when
+	 *                             not held).
+	 */
+	default void registerRetryAfterGate(
+			final String target,
+			final DoubleSupplier throttledSeconds) {
 		// Records nothing.
 	}
 
