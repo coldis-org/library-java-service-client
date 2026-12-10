@@ -112,7 +112,7 @@ public final class ServiceClientTarget {
 	 * @param  port   Port (negative for the scheme's default).
 	 * @return        The target of the host, or {@link #NONE} beyond the cap.
 	 */
-	public static String getRegisteredHostTarget(
+	public static String getOrRegisterHostTarget(
 			final String scheme,
 			final String host,
 			final int port) {
@@ -132,7 +132,7 @@ public final class ServiceClientTarget {
 
 	/**
 	 * Gets the target of a full-URL call made outside any target: its host (see
-	 * {@link #getRegisteredHostTarget(String, String, int)}), or {@link #NONE}
+	 * {@link #getOrRegisterHostTarget(String, String, int)}), or {@link #NONE}
 	 * for a URL whose host is not plain (a URI template, for instance) or that
 	 * does not parse.
 	 *
@@ -145,7 +145,7 @@ public final class ServiceClientTarget {
 		try {
 			final URI uri = URI.create(StringUtils.substringBefore(StringUtils.substringBefore(Objects.toString(url, ""), "?"), "{"));
 			if ((uri.getScheme() != null) && (uri.getHost() != null)) {
-				target = ServiceClientTarget.getRegisteredHostTarget(uri.getScheme(), uri.getHost(), uri.getPort());
+				target = ServiceClientTarget.getOrRegisterHostTarget(uri.getScheme(), uri.getHost(), uri.getPort());
 			}
 		}
 		catch (final IllegalArgumentException exception) {

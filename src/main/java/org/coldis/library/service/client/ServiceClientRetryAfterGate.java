@@ -3,6 +3,7 @@ package org.coldis.library.service.client;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -35,6 +36,9 @@ import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.model.SimpleMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.EnumerablePropertySource;
+import org.springframework.core.env.Environment;
 import org.springframework.core.env.PropertyResolver;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -443,6 +447,28 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	}
 
 	/**
+	 * Checks the per-target modes ({@code PROPERTY_PREFIX + "mode." + target})
+	 * found by name in an environment, so an invalid one fails at startup rather
+	 * than being downgraded at the target's first call (keys the environment
+	 * cannot list, such as relaxed environment variable names, are still checked
+	 * there).
+	 *
+	 * @param  environment              Environment ({@code null} or not
+	 *                                      configurable for no check).
+	 * @throws IllegalArgumentException If a per-target mode is invalid.
+	 */
+	public static void validateTargetModes(
+			final Environment environment) {
+		if (environment instanceof final ConfigurableEnvironment configurableEnvironment) {
+			final String modePrefix = ServiceClientRetryAfterGate.PROPERTY_PREFIX + "mode.";
+			configurableEnvironment.getPropertySources().stream().filter(EnumerablePropertySource.class::isInstance)
+					.flatMap(propertySource -> Arrays.stream(((EnumerablePropertySource<?>) propertySource).getPropertyNames()))
+					.filter(propertyName -> propertyName.startsWith(modePrefix)).distinct()
+					.forEach(propertyName -> Mode.fromPropertyValue(environment.getProperty(propertyName)));
+		}
+	}
+
+	/**
 	 * Gets the mode of a target: its own ({@code mode.<target>}), or the default
 	 * (an invalid one is logged and the default kept, at most observe).
 	 *
@@ -520,7 +546,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	/**
 	 * Gets the gate key of a request: its target, or its host outside any target
 	 * (named and capped as full-URL targets are, see
-	 * {@link ServiceClientTarget#getRegisteredHostTarget(String, String, int)}).
+	 * {@link ServiceClientTarget#getOrRegisterHostTarget(String, String, int)}).
 	 *
 	 * @param  scope Execution scope.
 	 * @return       The gate key ({@code null} if there is none: no host, or a host
@@ -532,7 +558,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		final String target = ServiceClientTarget.getCurrent();
 		final HttpHost host = ((scope == null) || (scope.route == null) ? null : scope.route.getTargetHost());
 		final String key = (!ServiceClientTarget.NONE.equals(target) ? target
-				: (host == null ? null : ServiceClientTarget.getRegisteredHostTarget(host.getSchemeName(), host.getHostName(), host.getPort())));
+				: (host == null ? null : ServiceClientTarget.getOrRegisterHostTarget(host.getSchemeName(), host.getHostName(), host.getPort())));
 		return (ServiceClientTarget.NONE.equals(key) ? null : key);
 	}
 

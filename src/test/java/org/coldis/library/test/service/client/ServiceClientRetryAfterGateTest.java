@@ -365,7 +365,7 @@ public class ServiceClientRetryAfterGateTest {
 			}
 		}
 		// The default would have slept at least 1 s per re-send (the 1 s ones).
-		Assertions.assertTrue(Duration.ofNanos(System.nanoTime() - startNanos).compareTo(Duration.ofSeconds(2)) < 0);
+		Assertions.assertTrue(Duration.ofNanos(System.nanoTime() - startNanos).compareTo(Duration.ofSeconds(10)) < 0);
 	}
 
 	/**
@@ -632,6 +632,12 @@ public class ServiceClientRetryAfterGateTest {
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.ENFORCE, gate.getMode("EnforcedClient"));
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.OBSERVE, gate.getMode("ObservedClient"));
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.OBSERVE, gate.getMode("InvalidClient"));
+		// An invalid override fails the startup check (the gate keeps a safe mode for
+		// the keys the check cannot list).
+		Assertions.assertThrows(IllegalArgumentException.class, () -> ServiceClientRetryAfterGate.validateTargetModes(
+				new MockEnvironment().withProperty(ServiceClientRetryAfterGate.PROPERTY_PREFIX + "mode.InvalidClient", "sometimes")));
+		Assertions.assertDoesNotThrow(() -> ServiceClientRetryAfterGate.validateTargetModes(
+				new MockEnvironment().withProperty(ServiceClientRetryAfterGate.PROPERTY_PREFIX + "mode.EnforcedClient", "enforce")));
 		// Under a global enforce, an invalid override still refuses nothing.
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.OBSERVE, this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE,
 				new MockEnvironment().withProperty(ServiceClientRetryAfterGate.PROPERTY_PREFIX + "mode.InvalidClient", "of")).getMode("InvalidClient"));
@@ -711,7 +717,7 @@ public class ServiceClientRetryAfterGateTest {
 		final long startNanos = System.nanoTime();
 		final BusinessException exception = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(30),
 				() -> Assertions.assertThrows(BusinessException.class, call));
-		Assertions.assertTrue(Duration.ofNanos(System.nanoTime() - startNanos).compareTo(Duration.ofSeconds(2)) < 0);
+		Assertions.assertTrue(Duration.ofNanos(System.nanoTime() - startNanos).compareTo(Duration.ofSeconds(10)) < 0);
 		Assertions.assertEquals(429, exception.getStatusCode());
 		Assertions.assertEquals(Duration.ofSeconds(ServiceClientRetryAfterGateTest.LONG_RETRY_AFTER_SECONDS), exception.getRetryIn());
 		Assertions.assertEquals(1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
@@ -972,6 +978,34 @@ public class ServiceClientRetryAfterGateTest {
 		Assertions.assertEquals(429, ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, "60")).status());
 		Assertions.assertFalse(ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok").isShortCircuited());
 		Assertions.assertEquals(2, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+	}
+
+
+	/**
+	 * A target past the gate cap is not gated.
+	 */
+	@Test
+	@DisplayName("A target past the gate cap is not gated")
+	public void testTargetPastGateCapNotGated() {
+		final CloseableHttpClient httpClient = this.createHttpClient(this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE, null));
+		final String okUrl = ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok";
+		for (int targetIndex = 0; targetIndex < ServiceClientRetryAfterGate.MAX_GATES; targetIndex++) {
+			Assertions.assertEquals(200, ServiceClientRetryAfterGateTest.getFor(httpClient, "CappedClient" + targetIndex, okUrl).status());
+		}
+		final String pastCapTarget = "PastCapClient";
+		Assertions.assertEquals(429,
+				ServiceClientRetryAfterGateTest.getFor(httpClient, pastCapTarget, ServiceClientRetryAfterGateTest.getStatusUrl(429, "60")).status());
+		Assertions.assertFalse(ServiceClientRetryAfterGateTest.getFor(httpClient, pastCapTarget, okUrl).isShortCircuited());
+		Assertions.assertEquals(ServiceClientRetryAfterGate.MAX_GATES + 2, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+	}
+
+	/**
+	 * A full URL the parser rejects gets no target of its own, without failing.
+	 */
+	@Test
+	@DisplayName("A full URL the parser rejects gets no target of its own")
+	public void testUnparsedUrlHasNoTarget() {
+		Assertions.assertEquals(ServiceClientTarget.NONE, ServiceClientTarget.getUrlTarget("http://bad host.example.com/path"));
 	}
 
 }

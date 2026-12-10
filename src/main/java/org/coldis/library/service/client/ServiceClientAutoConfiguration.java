@@ -196,6 +196,7 @@ public class ServiceClientAutoConfiguration {
 				ServiceClientRetryAfterGate.Mode.fromPropertyValue(mode), Arrays.stream(statuses == null ? new String[] {} : statuses)
 						.filter(StringUtils::isNotBlank).map(status -> Integer.valueOf(status.trim())).toList(),
 				DurationStyle.detectAndParse(minHold), DurationStyle.detectAndParse(maxHold));
+		ServiceClientRetryAfterGate.validateTargetModes(environment);
 		ServiceClientAutoConfiguration.LOGGER.info("Service client Retry-After gate: mode {}, statuses {}, hold from {} up to {}.",
 				settings.mode().getPropertyValue(), settings.statuses(), minHold, maxHold);
 		if (settings.mode() == ServiceClientRetryAfterGate.Mode.ENFORCE) {
