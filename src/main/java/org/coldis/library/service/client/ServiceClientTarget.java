@@ -1,8 +1,16 @@
 package org.coldis.library.service.client;
 
+import java.net.URI;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Target of the service client calls the current thread makes: the name of the
@@ -11,7 +19,10 @@ import org.apache.commons.lang3.StringUtils;
  * client's call (full-URL calls, third-party clients). Metrics are tagged with
  * it, so they can be grouped by downstream service with a bounded number of
  * values. Any other request the thread makes during the call (by an interceptor
- * or a message converter, for instance) gets the same target.
+ * or a message converter, for instance) gets the same target. A full-URL call
+ * made outside any target gets its host as target (see
+ * {@link #getUrlTarget(String)}), for the first {@value #MAX_HOST_TARGETS}
+ * hosts only, so the number of values stays bounded.
  */
 public final class ServiceClientTarget {
 
@@ -19,6 +30,27 @@ public final class ServiceClientTarget {
 	 * Target outside a generated client's call.
 	 */
 	public static final String NONE = "none";
+
+	/**
+	 * Most hosts that become targets of full-URL calls (the hosts after them get
+	 * {@link #NONE}).
+	 */
+	public static final int MAX_HOST_TARGETS = 64;
+
+	/**
+	 * Logger.
+	 */
+	private static final Logger LOGGER = LoggerFactory.getLogger(ServiceClientTarget.class);
+
+	/**
+	 * Hosts that became targets of full-URL calls.
+	 */
+	private static final Set<String> HOST_TARGETS = ConcurrentHashMap.newKeySet();
+
+	/**
+	 * If the hosts beyond the maximum were warned about.
+	 */
+	private static final AtomicBoolean IS_MAX_HOST_TARGETS_WARNED = new AtomicBoolean();
 
 	/**
 	 * Target of the current thread ({@code null} for none).
@@ -41,6 +73,59 @@ public final class ServiceClientTarget {
 	public static String getCurrent() {
 		final String currentTarget = ServiceClientTarget.CURRENT_TARGET.get();
 		return (currentTarget == null ? ServiceClientTarget.NONE : currentTarget);
+	}
+
+	/**
+	 * Gets the target name of a host: the host name in lower case, with its port
+	 * when it is not the scheme's default (so {@code https://api.example.com} and
+	 * {@code https://api.example.com:443} are the same target).
+	 *
+	 * @param  scheme Scheme ({@code http} or {@code https}; another keeps any
+	 *                    port).
+	 * @param  host   Host name.
+	 * @param  port   Port (negative for the scheme's default).
+	 * @return        The target name of the host.
+	 */
+	public static String getHostTarget(
+			final String scheme,
+			final String host,
+			final int port) {
+		final String actualScheme = StringUtils.lowerCase(scheme, Locale.ROOT);
+		final boolean isDefaultPort = (port < 0) || (("http".equals(actualScheme) && (port == 80)) || ("https".equals(actualScheme) && (port == 443)));
+		return StringUtils.lowerCase(host, Locale.ROOT) + (isDefaultPort ? "" : ":" + port);
+	}
+
+	/**
+	 * Gets the target of a full-URL call made outside any target: its host (see
+	 * {@link #getHostTarget(String, String, int)}), or {@link #NONE} for a URL
+	 * whose host is not plain (a URI template, for instance) and for hosts beyond
+	 * the first {@value #MAX_HOST_TARGETS} (warned once).
+	 *
+	 * @param  url URL.
+	 * @return     The target of the call.
+	 */
+	public static String getUrlTarget(
+			final String url) {
+		String target = ServiceClientTarget.NONE;
+		try {
+			final URI uri = URI.create(StringUtils.substringBefore(StringUtils.substringBefore(Objects.toString(url, ""), "?"), "{"));
+			if ((uri.getScheme() != null) && (uri.getHost() != null)) {
+				final String hostTarget = ServiceClientTarget.getHostTarget(uri.getScheme(), uri.getHost(), uri.getPort());
+				final boolean isKnown = ServiceClientTarget.HOST_TARGETS.contains(hostTarget);
+				if (isKnown || (ServiceClientTarget.HOST_TARGETS.size() < ServiceClientTarget.MAX_HOST_TARGETS)) {
+					ServiceClientTarget.HOST_TARGETS.add(hostTarget);
+					target = hostTarget;
+				}
+				else if (ServiceClientTarget.IS_MAX_HOST_TARGETS_WARNED.compareAndSet(false, true)) {
+					ServiceClientTarget.LOGGER.warn("More than {} hosts called by full URL: {} and the hosts after it get no target of their own.",
+							ServiceClientTarget.MAX_HOST_TARGETS, hostTarget);
+				}
+			}
+		}
+		catch (final IllegalArgumentException exception) {
+			ServiceClientTarget.LOGGER.debug("URL not parsed for its target.", exception);
+		}
+		return target;
 	}
 
 	/**

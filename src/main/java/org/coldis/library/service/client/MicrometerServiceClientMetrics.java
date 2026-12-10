@@ -4,6 +4,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.DoubleSupplier;
 
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
@@ -43,6 +44,18 @@ import io.micrometer.core.instrument.Tags;
  * seconds).</li>
  * <li>{@value #LIMIT_SUGGESTED} (gauge), {@value #LIMIT_ENFORCED} (gauge, 0 or
  * 1), {@value #LIMIT_ERRORS} (function counter).</li>
+ * <li>{@value #LIMIT_IN_FLIGHT_OLDEST} (gauge, seconds).</li>
+ * </ul>
+ * The {@code Retry-After} gate (see {@link ServiceClientRetryAfterGate}), tag
+ * {@code target} (a target, or a host):
+ * <ul>
+ * <li>{@value #RETRY_AFTER_RECEIVED} (counter; tags {@code status},
+ * {@code bucket}).</li>
+ * <li>{@value #RETRY_AFTER_SHORT_CIRCUITED} (counter; tag {@code mode}:
+ * {@code enforce}, not sent, or {@code observe}, sent).</li>
+ * <li>{@value #RETRY_AFTER_PROBES} (counter).</li>
+ * <li>{@value #RETRY_AFTER_THROTTLED_SECONDS} (gauge, seconds the target is
+ * still held).</li>
  * </ul>
  */
 public class MicrometerServiceClientMetrics implements ServiceClientMetrics {
@@ -155,6 +168,33 @@ public class MicrometerServiceClientMetrics implements ServiceClientMetrics {
 	 * Failures inside the concurrency limiter counter.
 	 */
 	public static final String LIMIT_ERRORS = "service.client.limit.errors";
+
+	/**
+	 * Age of the oldest operation in flight under the concurrency limit gauge
+	 * (seconds).
+	 */
+	public static final String LIMIT_IN_FLIGHT_OLDEST = "service.client.limit.in.flight.oldest";
+
+	/**
+	 * Throttle answers received counter.
+	 */
+	public static final String RETRY_AFTER_RECEIVED = "service.client.retry.after.received";
+
+	/**
+	 * Calls short-circuited by the {@code Retry-After} gate counter.
+	 */
+	public static final String RETRY_AFTER_SHORT_CIRCUITED = "service.client.retry.after.short.circuited";
+
+	/**
+	 * Probes of the {@code Retry-After} gate counter.
+	 */
+	public static final String RETRY_AFTER_PROBES = "service.client.retry.after.probes";
+
+	/**
+	 * Time a target is still held by the {@code Retry-After} gate gauge
+	 * (seconds).
+	 */
+	public static final String RETRY_AFTER_THROTTLED_SECONDS = "service.client.retry.after.throttled.seconds";
 
 	/**
 	 * Meter registry.
@@ -333,6 +373,50 @@ public class MicrometerServiceClientMetrics implements ServiceClientMetrics {
 				.register(this.meterRegistry);
 		FunctionCounter.builder(MicrometerServiceClientMetrics.LIMIT_ERRORS, limit, ServiceClientConcurrencyLimitView::getErrors).tags(tags)
 				.register(this.meterRegistry);
+		Gauge.builder(MicrometerServiceClientMetrics.LIMIT_IN_FLIGHT_OLDEST, limit, ServiceClientConcurrencyLimitView::getOldestInFlightSeconds).tags(tags)
+				.baseUnit("seconds").register(this.meterRegistry);
+	}
+
+	/**
+	 * @see ServiceClientMetrics#recordRetryAfterReceived(String, int, String)
+	 */
+	@Override
+	public void recordRetryAfterReceived(
+			final String target,
+			final int status,
+			final String bucket) {
+		this.meterRegistry.counter(MicrometerServiceClientMetrics.RETRY_AFTER_RECEIVED, "target", target, "status", Integer.toString(status), "bucket", bucket)
+				.increment();
+	}
+
+	/**
+	 * @see ServiceClientMetrics#recordRetryAfterShortCircuited(String, String)
+	 */
+	@Override
+	public void recordRetryAfterShortCircuited(
+			final String target,
+			final String mode) {
+		this.meterRegistry.counter(MicrometerServiceClientMetrics.RETRY_AFTER_SHORT_CIRCUITED, "target", target, "mode", mode).increment();
+	}
+
+	/**
+	 * @see ServiceClientMetrics#recordRetryAfterProbe(String)
+	 */
+	@Override
+	public void recordRetryAfterProbe(
+			final String target) {
+		this.meterRegistry.counter(MicrometerServiceClientMetrics.RETRY_AFTER_PROBES, "target", target).increment();
+	}
+
+	/**
+	 * @see ServiceClientMetrics#registerRetryAfterGate(String, DoubleSupplier)
+	 */
+	@Override
+	public void registerRetryAfterGate(
+			final String target,
+			final DoubleSupplier throttledSeconds) {
+		Gauge.builder(MicrometerServiceClientMetrics.RETRY_AFTER_THROTTLED_SECONDS, throttledSeconds, DoubleSupplier::getAsDouble).tags("target", target).strongReference(true)
+				.baseUnit("seconds").register(this.meterRegistry);
 	}
 
 }

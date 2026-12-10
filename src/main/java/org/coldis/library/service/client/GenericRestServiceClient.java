@@ -438,6 +438,17 @@ public class GenericRestServiceClient {
 	 * the endpoint-list overload may send the request several times). Generated
 	 * clients call the endpoint-list overload: overriding this method does not
 	 * change them.
+	 * <p>
+	 * An absolute URL (a scheme and a host) goes through the
+	 * {@link ServiceClientFailoverExecutor}, as a single attempt on that URL, under
+	 * the current {@link ServiceClientTarget}, or its host outside any target (see
+	 * {@link ServiceClientTarget#getUrlTarget(String)}): it takes a permit of the
+	 * target's {@link ServiceClientConcurrencyLimiter} (which may reject it, in
+	 * enforce mode, when the target is overloaded and over its limit) and feeds
+	 * its metrics, and the request's deadline
+	 * ({@link ServiceClientRequestDeadline}) is neither applied nor sent, as
+	 * before. A URL that is not absolute (a URI template for the host, or a path
+	 * for a template with a root URI) is sent through the template directly.
 	 *
 	 * @param  <ResponseType>       REST operation response type.
 	 * @param  path                 REST operation path.
@@ -448,7 +459,8 @@ public class GenericRestServiceClient {
 	 * @param  responseType         REST operation response type.
 	 * @return                      The REST operation response.
 	 *
-	 * @throws IntegrationException If an unexpected exception is raised.
+	 * @throws IntegrationException If an unexpected exception is raised, or the
+	 *                                  concurrency limiter rejects the operation.
 	 * @throws BusinessException    If a business exception is raised.
 	 */
 	public <ResponseType> ResponseEntity<ResponseType> executeOperation(
@@ -462,15 +474,28 @@ public class GenericRestServiceClient {
 		final MultiValueMap<String, String> actualHeaders = this.autoModifyHeaders(headers);
 		// Makes sure parameters are not null.
 		final Map<String, Object> actualUriParameters = (uriParameters == null ? new HashMap<>() : uriParameters);
-		// Tries to execute the REST operation.
-		try {
-			// Executes the REST operation and returns the response.
-			return this.getRestTemplate().exchange(path, method, new HttpEntity<>(body, actualHeaders), responseType, actualUriParameters);
+		ResponseEntity<ResponseType> response = null;
+		// An absolute URL goes through the executor (one attempt, with a permit).
+		if (ServiceClientFailoverExecutor.isAbsoluteUrl(path)) {
+			final String currentTarget = ServiceClientTarget.getCurrent();
+			final String target = (ServiceClientTarget.NONE.equals(currentTarget) ? ServiceClientTarget.getUrlTarget(path) : currentTarget);
+			final ServiceClientFailoverExecutor.Outcome<ResponseType> outcome = ServiceClientTarget.runFor(target,
+					() -> ServiceClientRequestDeadline.runWithout(() -> this.getFailoverExecutor().executeOverEndpoints(List.of(), path, method,
+							new HttpEntity<>(body, actualHeaders), responseType, actualUriParameters, null, null, this.getRestTemplate())));
+			response = (outcome.failure() == null ? outcome.response()
+					: this.handleExecutionException(path, method, actualHeaders, body, actualUriParameters, responseType, outcome.failure()));
 		}
-		// If the REST operation raises an exception.
-		catch (final Exception originalException) {
-			return this.handleExecutionException(path, method, actualHeaders, body, actualUriParameters, responseType, originalException);
+		// Anything else is sent through the template directly.
+		else {
+			try {
+				response = this.getRestTemplate().exchange(path, method, new HttpEntity<>(body, actualHeaders), responseType, actualUriParameters);
+			}
+			// If the REST operation raises an exception.
+			catch (final Exception originalException) {
+				response = this.handleExecutionException(path, method, actualHeaders, body, actualUriParameters, responseType, originalException);
+			}
 		}
+		return response;
 	}
 
 	/**

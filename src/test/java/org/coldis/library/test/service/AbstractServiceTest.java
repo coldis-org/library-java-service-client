@@ -7,6 +7,7 @@ import org.coldis.library.service.client.ServiceClientConcurrencyLimiter;
 import org.coldis.library.service.client.ServiceClientEndpointBalancer;
 import org.coldis.library.service.client.ServiceClientEndpointResolver;
 import org.coldis.library.service.client.ServiceClientRequestDeadlinePolicy;
+import org.coldis.library.service.client.ServiceClientRetryAfterGate;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.StopTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
@@ -65,6 +66,12 @@ public abstract class AbstractServiceTest extends TestHelper {
 	private ServiceClientConcurrencyLimiter serviceClientConcurrencyLimiter;
 
 	/**
+	 * Retry-After gate of the library HTTP client.
+	 */
+	@Autowired
+	private ServiceClientRetryAfterGate serviceClientRetryAfterGate;
+
+	/**
 	 * Generated service client.
 	 */
 	@Autowired
@@ -115,8 +122,9 @@ public abstract class AbstractServiceTest extends TestHelper {
 	/**
 	 * Puts the runtime test switches back to their defaults before each test, and
 	 * makes the balancer forget the requests and failures of earlier tests, the
-	 * resolver the last endpoint lists, and the concurrency limiter what it learnt;
-	 * puts the business exception no-retry status codes back to the default.
+	 * resolver the last endpoint lists, the concurrency limiter what it learnt,
+	 * and the Retry-After gate its holds; puts the business exception no-retry
+	 * status codes back to the default.
 	 */
 	@BeforeEach
 	public void beforeEach() {
@@ -125,6 +133,7 @@ public abstract class AbstractServiceTest extends TestHelper {
 		this.serviceClientEndpointBalancer.clear();
 		this.serviceClientEndpointResolver.clear();
 		this.serviceClientConcurrencyLimiter.clear();
+		this.serviceClientRetryAfterGate.clear();
 		this.serviceClientRequestDeadlinePolicy.setEnabled(true);
 		BusinessException.setNoRetryStatusCodes(null);
 	}

@@ -178,8 +178,8 @@ public class ServiceClientMetricsTest extends AbstractServiceTest {
 
 	/**
 	 * A generated client's calls are recorded in {@code http.client.requests}
-	 * with the client's name as target; a full-URL call with target
-	 * {@value ServiceClientTarget#NONE}.
+	 * with the client's name as target; a full-URL call made outside any target
+	 * with its host as target (not {@value ServiceClientTarget#NONE}).
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -187,13 +187,16 @@ public class ServiceClientMetricsTest extends AbstractServiceTest {
 	public void testHttpClientRequestsTaggedWithTarget() throws Exception {
 		final long targetRequests = this.countHttpClientRequests(ServiceClientMetricsTest.TARGET);
 		final long noTargetRequests = this.countHttpClientRequests(ServiceClientTarget.NONE);
+		final String hostTarget = ServiceClientTarget.getHostTarget("http", "localhost", this.localServerPort);
+		final long hostTargetRequests = this.countHttpClientRequests(hostTarget);
 		this.testService2Client.test1();
 		Assertions.assertEquals(targetRequests + 1, this.countHttpClientRequests(ServiceClientMetricsTest.TARGET));
 		Assertions.assertEquals(noTargetRequests, this.countHttpClientRequests(ServiceClientTarget.NONE));
 		this.serviceClient.executeOperation("http://localhost:" + this.localServerPort + "/test2", HttpMethod.GET, null, null, null,
 				new ParameterizedTypeReference<Void>() {});
 		Assertions.assertEquals(targetRequests + 1, this.countHttpClientRequests(ServiceClientMetricsTest.TARGET));
-		Assertions.assertEquals(noTargetRequests + 1, this.countHttpClientRequests(ServiceClientTarget.NONE));
+		Assertions.assertEquals(noTargetRequests, this.countHttpClientRequests(ServiceClientTarget.NONE));
+		Assertions.assertEquals(hostTargetRequests + 1, this.countHttpClientRequests(hostTarget));
 		Assertions.assertEquals(ServiceClientTarget.NONE, ServiceClientTarget.getCurrent());
 	}
 

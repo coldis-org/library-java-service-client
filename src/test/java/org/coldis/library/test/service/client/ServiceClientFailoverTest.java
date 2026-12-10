@@ -631,9 +631,9 @@ public class ServiceClientFailoverTest extends AbstractServiceTest {
 
 	/**
 	 * A single endpoint gets one attempt, through the client's own template, which
-	 * keeps the HTTP client's automatic retry: a GET whose connection dropped is
-	 * re-sent once (it reaches the instance twice), a 429 is re-sent once for any
-	 * method, but a 503 is not re-sent, for a GET nor for a POST.
+	 * keeps the HTTP client's automatic retry of I/O failures: a GET whose
+	 * connection dropped is re-sent once (it reaches the instance twice), but no
+	 * response is re-sent, a 429 nor a 503, for a GET nor for a POST.
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -650,7 +650,7 @@ public class ServiceClientFailoverTest extends AbstractServiceTest {
 			Assertions.assertEquals(1, ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.get(), method::name);
 			ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.set(0);
 			Assertions.assertThrows(BusinessException.class, () -> ServiceClientFailoverTest.execute(this.serviceClient, endpoints, "/rate-limited", method, "body"));
-			Assertions.assertEquals(2, ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.get(), method::name);
+			Assertions.assertEquals(1, ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.get(), method::name);
 		}
 	}
 
@@ -1102,15 +1102,15 @@ public class ServiceClientFailoverTest extends AbstractServiceTest {
 	}
 
 	/**
-	 * The full-URL overload is unchanged apart from the HTTP client's retry: one
-	 * attempt on the given URL, a 503 not re-sent (for a GET nor for a POST) and
-	 * mapped to an integration exception, a 429 still re-sent once, and the body of
-	 * a 200 returned.
+	 * The full-URL overload makes one attempt on the given URL: a 503 not re-sent
+	 * (for a GET nor for a POST) and mapped to an integration exception, a 429 not
+	 * re-sent either (mapped to a business exception), and the body of a 200
+	 * returned.
 	 *
 	 * @throws Exception If the test fails.
 	 */
 	@Test
-	public void testFullUrlOverloadResendsRateLimitedOnly() throws Exception {
+	public void testFullUrlOverloadResendsNoResponse() throws Exception {
 		final String endpoint = ServiceClientFailoverTest.getEndpoint(ServiceClientFailoverTest.FIRST_SERVER);
 		for (final HttpMethod method : List.of(HttpMethod.GET, HttpMethod.POST)) {
 			ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.set(0);
@@ -1122,15 +1122,15 @@ public class ServiceClientFailoverTest extends AbstractServiceTest {
 		ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.set(0);
 		Assertions.assertThrows(BusinessException.class,
 				() -> this.serviceClient.executeOperation(endpoint + "/rate-limited", HttpMethod.POST, null, "body", null, ServiceClientFailoverTest.STRING_RESPONSE));
-		Assertions.assertEquals(2, ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.get());
+		Assertions.assertEquals(1, ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.get());
 		Assertions.assertEquals("first",
 				this.serviceClient.executeOperation(endpoint + "/ok", HttpMethod.GET, null, null, null, ServiceClientFailoverTest.STRING_RESPONSE).getBody());
 	}
 
 	/**
-	 * A 429 keeps the HTTP client's own delayed re-send on the same endpoint during
-	 * a call with several attempts, and is not failed over (a client error); the
-	 * HTTP client retries are back for the next single-attempt call.
+	 * A 429 is neither re-sent by the HTTP client nor failed over (a client error)
+	 * during a call with several attempts; the HTTP client retries of I/O failures
+	 * are back for the next single-attempt call.
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -1140,8 +1140,7 @@ public class ServiceClientFailoverTest extends AbstractServiceTest {
 				ServiceClientFailoverTest.getEndpoint(ServiceClientFailoverTest.SECOND_SERVER));
 		Assertions.assertThrows(BusinessException.class,
 				() -> ServiceClientFailoverTest.execute(this.serviceClient, endpoints, "/rate-limited", HttpMethod.GET, null));
-		Assertions.assertEquals(2, ServiceClientFailoverTest.getTotalRequests());
-		Assertions.assertTrue((ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.get() == 0) || (ServiceClientFailoverTest.SECOND_SERVER_REQUESTS.get() == 0));
+		Assertions.assertEquals(1, ServiceClientFailoverTest.getTotalRequests());
 		// After a failed call with several attempts, a single-attempt call gets the
 		// HTTP client re-send again (of a GET whose connection dropped).
 		ServiceClientFailoverTest.FIRST_SERVER_REQUESTS.set(0);

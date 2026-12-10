@@ -1,6 +1,7 @@
 package org.coldis.library.service.client;
 
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * Deadline of the request the current thread is serving: the moment
@@ -69,6 +70,27 @@ public final class ServiceClientRequestDeadline {
 		}
 		else {
 			ServiceClientRequestDeadline.DEADLINE_NANOS.set(deadlineNanos);
+		}
+	}
+
+	/**
+	 * Runs an action with no deadline on the current thread (the full-URL calls of
+	 * {@link GenericRestServiceClient}, which go through the failover executor but
+	 * neither read nor send the deadline), then puts the deadline back.
+	 *
+	 * @param  <ResultType> Action result type.
+	 * @param  action       Action.
+	 * @return              The action result.
+	 */
+	public static <ResultType> ResultType runWithout(
+			final Supplier<ResultType> action) {
+		final Long deadlineNanos = ServiceClientRequestDeadline.getDeadlineNanos();
+		ServiceClientRequestDeadline.setDeadlineNanos(null);
+		try {
+			return action.get();
+		}
+		finally {
+			ServiceClientRequestDeadline.setDeadlineNanos(deadlineNanos);
 		}
 	}
 

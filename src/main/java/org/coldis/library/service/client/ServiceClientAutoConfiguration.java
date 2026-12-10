@@ -9,6 +9,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import org.apache.hc.client5.http.classic.HttpClient;
 import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.core5.util.TimeValue;
@@ -161,12 +162,75 @@ public class ServiceClientAutoConfiguration {
 	}
 
 	/**
+	 * Creates the {@code Retry-After} gate (see
+	 * {@link ServiceClientRetryAfterGate}; a service may declare its own). The
+	 * per-target mode ({@code org.coldis.library.service-client.retry-after.mode.<target>})
+	 * is read from the environment once, when the target's first request creates
+	 * its gate.
+	 *
+	 * @param  mode            Mode ({@code off}, {@code observe} or
+	 *                             {@code enforce}).
+	 * @param  statuses        Throttle statuses.
+	 * @param  minHold         Shortest {@code Retry-After} that holds a target
+	 *                             (e.g. {@code 2s}).
+	 * @param  maxHold         Longest hold (e.g. {@code 5m}).
+	 * @param  environment     Environment (per-target modes).
+	 * @param  metricsProvider Metrics provider (the first by order; none without
+	 *                             Micrometer).
+	 * @return                 The {@code Retry-After} gate.
+	 */
+	@Bean
+	@ConditionalOnMissingBean
+	public ServiceClientRetryAfterGate serviceClientRetryAfterGate(
+			@Value(value = "${org.coldis.library.service-client.retry-after.mode:observe}")
+			final String mode,
+			@Value(value = "${org.coldis.library.service-client.retry-after.statuses:429,503}")
+			final String[] statuses,
+			@Value(value = "${org.coldis.library.service-client.retry-after.min-hold:2s}")
+			final String minHold,
+			@Value(value = "${org.coldis.library.service-client.retry-after.max-hold:5m}")
+			final String maxHold,
+			final Environment environment,
+			final ObjectProvider<ServiceClientMetrics> metricsProvider) {
+		final ServiceClientRetryAfterGate.Settings settings = new ServiceClientRetryAfterGate.Settings(
+				ServiceClientRetryAfterGate.Mode.fromPropertyValue(mode), Arrays.stream(statuses == null ? new String[] {} : statuses)
+						.filter(StringUtils::isNotBlank).map(status -> Integer.valueOf(status.trim())).toList(),
+				DurationStyle.detectAndParse(minHold), DurationStyle.detectAndParse(maxHold));
+		ServiceClientAutoConfiguration.LOGGER.info("Service client Retry-After gate: mode {}, statuses {}, hold from {} up to {}.",
+				settings.mode().getPropertyValue(), settings.statuses(), minHold, maxHold);
+		return new ServiceClientRetryAfterGate(settings, environment, metricsProvider.orderedStream().findFirst().orElse(ServiceClientMetrics.NONE));
+	}
+
+	/**
+	 * Sets up an HTTP client builder as the library HTTP client is: the
+	 * {@link ServiceClientRetryStrategy} (no response re-sent, so nothing sleeps on
+	 * a {@code Retry-After}) and the {@link ServiceClientRetryAfterGate} as the
+	 * first handler of the chain. A service with an HTTP client of its own (a
+	 * third-party SDK, for instance) calls it on its builder, with the gate bean.
+	 *
+	 * @param  builder        HTTP client builder.
+	 * @param  retryAfterGate {@code Retry-After} gate ({@code null} for none).
+	 * @return                The builder.
+	 */
+	public static HttpClientBuilder customize(
+			final HttpClientBuilder builder,
+			final ServiceClientRetryAfterGate retryAfterGate) {
+		builder.setRetryStrategy(new ServiceClientRetryStrategy());
+		if (retryAfterGate != null) {
+			builder.addExecInterceptorFirst(ServiceClientRetryAfterGate.HANDLER_NAME, retryAfterGate);
+		}
+		return builder;
+	}
+
+	/**
 	 * Creates the HTTP client.
 	 *
 	 * @param  httpClientPoolingManager HTTP client pooling manager.
 	 * @param  keepAliveStrategy        Keep-alive strategy.
 	 * @param  closeIdle                Idle time (seconds) after which
 	 *                                      connections are closed.
+	 * @param  retryAfterGateProvider   {@code Retry-After} gate provider (none
+	 *                                      when no bean is declared).
 	 * @return                          The HTTP client.
 	 */
 	@Bean
@@ -174,9 +238,11 @@ public class ServiceClientAutoConfiguration {
 			final PoolingHttpClientConnectionManager httpClientPoolingManager,
 			final ServiceClientKeepAliveStrategy keepAliveStrategy,
 			@Value("${org.coldis.library.service-client.close-idle}")
-			final Integer closeIdle) {
-		return HttpClients.custom().setConnectionManager(httpClientPoolingManager).setKeepAliveStrategy(keepAliveStrategy)
-				.setRetryStrategy(new ServiceClientRetryStrategy()).evictExpiredConnections().evictIdleConnections(TimeValue.ofSeconds(closeIdle)).build();
+			final Integer closeIdle,
+			final ObjectProvider<ServiceClientRetryAfterGate> retryAfterGateProvider) {
+		return ServiceClientAutoConfiguration.customize(HttpClients.custom(), retryAfterGateProvider.getIfAvailable())
+				.setConnectionManager(httpClientPoolingManager).setKeepAliveStrategy(keepAliveStrategy).evictExpiredConnections()
+				.evictIdleConnections(TimeValue.ofSeconds(closeIdle)).build();
 	}
 
 	/**
