@@ -198,6 +198,10 @@ public class ServiceClientAutoConfiguration {
 				DurationStyle.detectAndParse(minHold), DurationStyle.detectAndParse(maxHold));
 		ServiceClientAutoConfiguration.LOGGER.info("Service client Retry-After gate: mode {}, statuses {}, hold from {} up to {}.",
 				settings.mode().getPropertyValue(), settings.statuses(), minHold, maxHold);
+		if (settings.mode() == ServiceClientRetryAfterGate.Mode.ENFORCE) {
+			ServiceClientAutoConfiguration.LOGGER.warn(
+					"Service client Retry-After gate enforced for every target: a target whose throttle answers are per key (per caller or per account) would have all its calls refused by one key's throttle. Prefer enforcing per target.");
+		}
 		return new ServiceClientRetryAfterGate(settings, environment, metricsProvider.orderedStream().findFirst().orElse(ServiceClientMetrics.NONE));
 	}
 

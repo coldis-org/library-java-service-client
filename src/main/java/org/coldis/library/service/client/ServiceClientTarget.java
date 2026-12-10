@@ -53,6 +53,11 @@ public final class ServiceClientTarget {
 	private static final AtomicBoolean IS_MAX_HOST_TARGETS_WARNED = new AtomicBoolean();
 
 	/**
+	 * If a full URL not parsed for its target was warned about.
+	 */
+	private static final AtomicBoolean IS_URL_NOT_PARSED_WARNED = new AtomicBoolean();
+
+	/**
 	 * Target of the current thread ({@code null} for none).
 	 */
 	private static final ThreadLocal<String> CURRENT_TARGET = new ThreadLocal<>();
@@ -96,10 +101,40 @@ public final class ServiceClientTarget {
 	}
 
 	/**
+	 * Gets the target of a host called outside any target (see
+	 * {@link #getHostTarget(String, String, int)}), for the first
+	 * {@value #MAX_HOST_TARGETS} hosts: the hosts after them get {@link #NONE}
+	 * (warned once), so a caller of many hosts cannot grow the metrics, limits
+	 * and gates without bound.
+	 *
+	 * @param  scheme Scheme.
+	 * @param  host   Host name.
+	 * @param  port   Port (negative for the scheme's default).
+	 * @return        The target of the host, or {@link #NONE} beyond the cap.
+	 */
+	public static String getRegisteredHostTarget(
+			final String scheme,
+			final String host,
+			final int port) {
+		String target = ServiceClientTarget.NONE;
+		final String hostTarget = ServiceClientTarget.getHostTarget(scheme, host, port);
+		final boolean isKnown = ServiceClientTarget.HOST_TARGETS.contains(hostTarget);
+		if (isKnown || (ServiceClientTarget.HOST_TARGETS.size() < ServiceClientTarget.MAX_HOST_TARGETS)) {
+			ServiceClientTarget.HOST_TARGETS.add(hostTarget);
+			target = hostTarget;
+		}
+		else if (ServiceClientTarget.IS_MAX_HOST_TARGETS_WARNED.compareAndSet(false, true)) {
+			ServiceClientTarget.LOGGER.warn("More than {} hosts called by full URL: {} and the hosts after it get no target of their own.",
+					ServiceClientTarget.MAX_HOST_TARGETS, hostTarget);
+		}
+		return target;
+	}
+
+	/**
 	 * Gets the target of a full-URL call made outside any target: its host (see
-	 * {@link #getHostTarget(String, String, int)}), or {@link #NONE} for a URL
-	 * whose host is not plain (a URI template, for instance) and for hosts beyond
-	 * the first {@value #MAX_HOST_TARGETS} (warned once).
+	 * {@link #getRegisteredHostTarget(String, String, int)}), or {@link #NONE}
+	 * for a URL whose host is not plain (a URI template, for instance) or that
+	 * does not parse.
 	 *
 	 * @param  url URL.
 	 * @return     The target of the call.
@@ -110,22 +145,27 @@ public final class ServiceClientTarget {
 		try {
 			final URI uri = URI.create(StringUtils.substringBefore(StringUtils.substringBefore(Objects.toString(url, ""), "?"), "{"));
 			if ((uri.getScheme() != null) && (uri.getHost() != null)) {
-				final String hostTarget = ServiceClientTarget.getHostTarget(uri.getScheme(), uri.getHost(), uri.getPort());
-				final boolean isKnown = ServiceClientTarget.HOST_TARGETS.contains(hostTarget);
-				if (isKnown || (ServiceClientTarget.HOST_TARGETS.size() < ServiceClientTarget.MAX_HOST_TARGETS)) {
-					ServiceClientTarget.HOST_TARGETS.add(hostTarget);
-					target = hostTarget;
-				}
-				else if (ServiceClientTarget.IS_MAX_HOST_TARGETS_WARNED.compareAndSet(false, true)) {
-					ServiceClientTarget.LOGGER.warn("More than {} hosts called by full URL: {} and the hosts after it get no target of their own.",
-							ServiceClientTarget.MAX_HOST_TARGETS, hostTarget);
-				}
+				target = ServiceClientTarget.getRegisteredHostTarget(uri.getScheme(), uri.getHost(), uri.getPort());
 			}
 		}
 		catch (final IllegalArgumentException exception) {
-			ServiceClientTarget.LOGGER.debug("URL not parsed for its target.", exception);
+			// Deliberate: a URL the parser rejects (the REST template may still encode
+			// and send it) shares the NONE target, as the hosts beyond the cap do.
+			if (ServiceClientTarget.IS_URL_NOT_PARSED_WARNED.compareAndSet(false, true)) {
+				ServiceClientTarget.LOGGER.warn("A full URL was not parsed for its target: it and the URLs like it get no target of their own.", exception);
+			}
 		}
 		return target;
+	}
+
+	/**
+	 * Forgets the hosts registered as targets (for tests, which call many hosts
+	 * over a run).
+	 */
+	public static void clear() {
+		ServiceClientTarget.HOST_TARGETS.clear();
+		ServiceClientTarget.IS_MAX_HOST_TARGETS_WARNED.set(false);
+		ServiceClientTarget.IS_URL_NOT_PARSED_WARNED.set(false);
 	}
 
 	/**

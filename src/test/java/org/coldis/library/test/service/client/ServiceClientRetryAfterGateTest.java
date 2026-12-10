@@ -31,6 +31,7 @@ import org.apache.hc.client5.http.utils.DateUtils;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.coldis.library.exception.BusinessException;
+import org.coldis.library.exception.IntegrationException;
 import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.service.client.GenericRestServiceClient;
 import org.coldis.library.service.client.MicrometerServiceClientMetrics;
@@ -161,6 +162,11 @@ public class ServiceClientRetryAfterGateTest {
 					Thread.currentThread().interrupt();
 				}
 			}
+			// A marker as the gate's, passed on as a proxy or another service could.
+			if ((query != null) && query.contains("marker")) {
+				exchange.getResponseHeaders().add(ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER,
+						ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER_VALUE);
+			}
 			if ((query != null) && query.startsWith("retry-after=")) {
 				exchange.getResponseHeaders().add(HttpHeaders.RETRY_AFTER,
 						URLDecoder.decode(query.substring("retry-after=".length()), StandardCharsets.UTF_8));
@@ -206,6 +212,7 @@ public class ServiceClientRetryAfterGateTest {
 		ServiceClientRetryAfterGateTest.SERVER_REQUESTS.set(0);
 		ServiceClientRetryAfterGateTest.blockingRelease = new CountDownLatch(0);
 		this.meterRegistry = new SimpleMeterRegistry();
+		ServiceClientTarget.clear();
 	}
 
 	/**
@@ -860,6 +867,72 @@ public class ServiceClientRetryAfterGateTest {
 		limiter.release(newestPermit);
 		Assertions.assertEquals(Duration.ZERO, limiter.getOldestInFlight(target));
 		Assertions.assertSame(ServiceClientConcurrencyLimiter.OperationTracking.NONE, limiter.trackOperation(null));
+	}
+
+
+	/**
+	 * A real answer carrying the gate's marker (passed on by a proxy or another
+	 * service) does not read as short-circuited: the gate removes the marker, in
+	 * mode off and when gating.
+	 *
+	 * @throws IOException If a request fails.
+	 */
+	@Test
+	@DisplayName("A real answer carrying the gate's marker does not read as short-circuited")
+	public void testPassedOnMarkerRemoved() throws IOException {
+		for (final ServiceClientRetryAfterGate.Mode mode : List.of(ServiceClientRetryAfterGate.Mode.OFF, ServiceClientRetryAfterGate.Mode.ENFORCE)) {
+			final CloseableHttpClient httpClient = this.createHttpClient(this.createGate(mode, null));
+			final Answer answer = ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, null) + "?marker");
+			Assertions.assertEquals(429, answer.status(), mode.getPropertyValue());
+			Assertions.assertFalse(answer.isShortCircuited(), mode.getPropertyValue());
+		}
+		Assertions.assertEquals(2, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+	}
+
+	/**
+	 * A real 429 carrying the gate's marker is failed over and cools its endpoint
+	 * down like any real 429 (the executor does not take it for a call never
+	 * sent).
+	 */
+	@Test
+	@DisplayName("A real 429 carrying the gate's marker is failed over and cools its endpoint down")
+	public void testPassedOnMarkerFailedOver() {
+		final String target = "RetryAfterMarkerClient";
+		final ServiceClientEndpointBalancer balancer = new ServiceClientEndpointBalancer(ServiceClientEndpointBalancer.Strategy.LEAST_IN_FLIGHT,
+				Duration.ofSeconds(10));
+		final GenericRestServiceClient serviceClient = this.createServiceClient(
+				this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE, null), ServiceClientConcurrencyLimiter.NONE);
+		serviceClient.setFailoverExecutor(new ServiceClientFailoverExecutor(true, 3, new String[] { "GET" }, new String[] { "429" }, new String[] { "429" },
+				false, Duration.ZERO, balancer, new ServiceClientEndpointResolver(Duration.ZERO, ServiceClientMetrics.NONE),
+				ServiceClientRequestFactory.READ_TIMEOUT_SCOPE, ServiceClientMetrics.NONE, ServiceClientConcurrencyLimiter.NONE));
+		final List<String> endpoints = List.of(ServiceClientRetryAfterGateTest.getEndpoint("localhost"), ServiceClientRetryAfterGateTest.getEndpoint("127.0.0.1"));
+		Assertions.assertThrows(BusinessException.class, () -> serviceClient.executeOperation(endpoints, "/status/429?marker", HttpMethod.GET, null, null,
+				null, ServiceClientRetryAfterGateTest.STRING_RESPONSE, null, null, target));
+		Assertions.assertTrue(ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get() >= 2, Integer.toString(ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get()));
+		Assertions.assertEquals(2, endpoints.stream().filter(balancer::isCoolingDown).count());
+		Assertions.assertEquals(0, this.count(MicrometerServiceClientMetrics.RETRY_AFTER_SHORT_CIRCUITED, "target", target, "mode", "enforce"));
+	}
+
+	/**
+	 * A call through the executor ends its in-flight tracking, when it succeeds
+	 * and when it fails (an entry left behind would show a stuck, growing oldest
+	 * age).
+	 */
+	@Test
+	@DisplayName("A call through the executor ends its in-flight tracking, on success and on failure")
+	public void testExecutorEndsInFlightTracking() {
+		final String target = "RetryAfterTrackingClient";
+		final ServiceClientConcurrencyLimiter limiter = this.createWarmLimiter(target);
+		final GenericRestServiceClient serviceClient = this.createServiceClient(this.createGate(ServiceClientRetryAfterGate.Mode.OFF, null), limiter);
+		final List<String> endpoints = List.of(ServiceClientRetryAfterGateTest.getEndpoint("localhost"));
+		Assertions.assertDoesNotThrow(() -> serviceClient.executeOperation(endpoints, "/ok", HttpMethod.GET, null, null, null,
+				ServiceClientRetryAfterGateTest.STRING_RESPONSE, null, null, target));
+		this.clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
+		Assertions.assertEquals(Duration.ZERO, limiter.getOldestInFlight(target));
+		Assertions.assertThrows(IntegrationException.class, () -> serviceClient.executeOperation(endpoints, "/status/500", HttpMethod.GET, null, null, null,
+				ServiceClientRetryAfterGateTest.STRING_RESPONSE, null, null, target));
+		this.clock.addAndGet(TimeUnit.SECONDS.toNanos(1));
+		Assertions.assertEquals(Duration.ZERO, limiter.getOldestInFlight(target));
 	}
 
 }

@@ -250,12 +250,13 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	 * State of a gate at a time (immutable: changed by compare-and-set).
 	 *
 	 * @param state      State.
-	 * @param sinceNanos Throttled: until when ({@link System#nanoTime()});
-	 *                       probing: since when; open: unused.
+	 * @param deadlineOrStartNanos Throttled: when the hold ends
+	 *                                 ({@link System#nanoTime()}); probing: when
+	 *                                 the probe started; open: unused.
 	 */
 	private record GateState(
 			State state,
-			long sinceNanos) {
+			long deadlineOrStartNanos) {
 
 		/**
 		 * Open state.
@@ -358,7 +359,9 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	private final LongSupplier nanoClock;
 
 	/**
-	 * If nothing is gated for any target (mode off and no per-target modes).
+	 * If nothing is gated for any target: mode off and no resolver of per-target
+	 * modes (never with the auto-configured gate, which always has one; its gates
+	 * in mode off then let every request through).
 	 */
 	private final boolean isOffEverywhere;
 
@@ -420,7 +423,10 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 
 	/**
 	 * Gets if a failure is a call short-circuited by a gate (a response made by the
-	 * gate, with no request sent).
+	 * gate, with no request sent). This is the contract with the callers: the gate
+	 * marks its own answers with {@value #SHORT_CIRCUITED_HEADER} and removes the
+	 * header from every real answer, so a marker passed on by a proxy or another
+	 * service never reads as a call not sent.
 	 *
 	 * @param  failure Failure.
 	 * @return         If the failure is a call short-circuited by a gate.
@@ -449,6 +455,9 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 				mode = Mode.fromPropertyValue(value);
 			}
 			catch (final IllegalArgumentException exception) {
+				// Deliberate: the default is the safer mode (no call is refused), and a
+				// gate is created at a target's first call, after startup, so failing
+				// here would fail that call instead.
 				ServiceClientRetryAfterGate.LOGGER.error("Retry-After gate mode of {} is invalid ({}): the default ({}) is used until a restart.", target, value,
 						mode.getPropertyValue());
 			}
@@ -468,7 +477,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 			final Gate gate,
 			final long nowNanos) {
 		final GateState current = gate.state.get();
-		return (current.state() == State.THROTTLED ? Math.max(0, current.sinceNanos() - nowNanos) : 0);
+		return (current.state() == State.THROTTLED ? Math.max(0, current.deadlineOrStartNanos() - nowNanos) : 0);
 	}
 
 	/**
@@ -514,7 +523,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		final String target = ServiceClientTarget.getCurrent();
 		final HttpHost host = ((scope == null) || (scope.route == null) ? null : scope.route.getTargetHost());
 		return (!ServiceClientTarget.NONE.equals(target) ? target
-				: (host == null ? null : ServiceClientTarget.getHostTarget(host.getSchemeName(), host.getHostName(), host.getPort())));
+				: (host == null ? null : ServiceClientTarget.getRegisteredHostTarget(host.getSchemeName(), host.getHostName(), host.getPort())));
 	}
 
 	/**
@@ -535,11 +544,11 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 			if (current.state() == State.OPEN) {
 				decision = new Decision(Admission.PASS, null);
 			}
-			else if ((current.state() == State.THROTTLED) && ((current.sinceNanos() - nowNanos) > 0)) {
+			else if ((current.state() == State.THROTTLED) && ((current.deadlineOrStartNanos() - nowNanos) > 0)) {
 				decision = new Decision(Admission.SHORT_CIRCUIT, null);
 			}
 			// A probe out for longer than the maximum hold no longer holds the gate.
-			else if ((current.state() == State.PROBING) && ((nowNanos - current.sinceNanos()) < this.settings.maxHold().toNanos())) {
+			else if ((current.state() == State.PROBING) && ((nowNanos - current.deadlineOrStartNanos()) < this.settings.maxHold().toNanos())) {
 				decision = new Decision(Admission.SHORT_CIRCUIT, null);
 			}
 			else {
@@ -648,7 +657,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		}
 		if (hold != null) {
 			final long untilNanos = this.nanoClock.getAsLong() + hold.toNanos();
-			gate.state.updateAndGet(current -> ((current.state() == State.THROTTLED) && ((current.sinceNanos() - untilNanos) > 0) ? current
+			gate.state.updateAndGet(current -> ((current.state() == State.THROTTLED) && ((current.deadlineOrStartNanos() - untilNanos) > 0) ? current
 					: new GateState(State.THROTTLED, untilNanos)));
 			ServiceClientRetryAfterGate.LOGGER.info("Retry-After gate of {} throttled for {} s ({} answered {}; mode {}).", gate.target, hold.toSeconds(),
 					gate.target, status, gate.mode.getPropertyValue());

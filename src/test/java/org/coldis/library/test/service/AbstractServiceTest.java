@@ -8,6 +8,7 @@ import org.coldis.library.service.client.ServiceClientEndpointBalancer;
 import org.coldis.library.service.client.ServiceClientEndpointResolver;
 import org.coldis.library.service.client.ServiceClientRequestDeadlinePolicy;
 import org.coldis.library.service.client.ServiceClientRetryAfterGate;
+import org.coldis.library.service.client.ServiceClientTarget;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.StopTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
@@ -134,6 +135,7 @@ public abstract class AbstractServiceTest extends TestHelper {
 		this.serviceClientEndpointResolver.clear();
 		this.serviceClientConcurrencyLimiter.clear();
 		this.serviceClientRetryAfterGate.clear();
+		ServiceClientTarget.clear();
 		this.serviceClientRequestDeadlinePolicy.setEnabled(true);
 		BusinessException.setNoRetryStatusCodes(null);
 	}
