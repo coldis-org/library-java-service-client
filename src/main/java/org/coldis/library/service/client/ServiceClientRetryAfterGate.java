@@ -444,7 +444,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 
 	/**
 	 * Gets the mode of a target: its own ({@code mode.<target>}), or the default
-	 * (an invalid one is warned about and the default kept).
+	 * (an invalid one is logged and the default kept, at most observe).
 	 *
 	 * @param  target Target.
 	 * @return        The mode of the target.
@@ -459,10 +459,11 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 				mode = Mode.fromPropertyValue(value);
 			}
 			catch (final IllegalArgumentException exception) {
-				// Deliberate: the default is the safer mode (no call is refused), and a
-				// gate is created at a target's first call, after startup, so failing
-				// here would fail that call instead.
-				ServiceClientRetryAfterGate.LOGGER.error("Retry-After gate mode of {} is invalid ({}): the default ({}) is used until a restart.", target, value,
+				// Deliberate: an invalid override never refuses calls (the default, at
+				// most observe), and a gate is created at a target's first call, after
+				// startup, so failing here would fail that call instead.
+				mode = (mode == Mode.ENFORCE ? Mode.OBSERVE : mode);
+				ServiceClientRetryAfterGate.LOGGER.error("Retry-After gate mode of {} is invalid ({}): {} is used until a restart.", target, value,
 						mode.getPropertyValue());
 			}
 		}

@@ -632,6 +632,9 @@ public class ServiceClientRetryAfterGateTest {
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.ENFORCE, gate.getMode("EnforcedClient"));
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.OBSERVE, gate.getMode("ObservedClient"));
 		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.OBSERVE, gate.getMode("InvalidClient"));
+		// Under a global enforce, an invalid override still refuses nothing.
+		Assertions.assertEquals(ServiceClientRetryAfterGate.Mode.OBSERVE, this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE,
+				new MockEnvironment().withProperty(ServiceClientRetryAfterGate.PROPERTY_PREFIX + "mode.InvalidClient", "of")).getMode("InvalidClient"));
 		final CloseableHttpClient httpClient = this.createHttpClient(gate);
 		final String okUrl = ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok";
 		for (final String target : List.of("EnforcedClient", "ObservedClient")) {
@@ -780,14 +783,29 @@ public class ServiceClientRetryAfterGateTest {
 	@DisplayName("A full URL with a templated host is sent directly, with no permit")
 	public void testTemplatedHostSentDirectly() throws BusinessException {
 		final String target = ServiceClientTarget.getHostTarget("http", "localhost", ServiceClientRetryAfterGateTest.SERVER.getAddress().getPort());
+		final AtomicInteger acquisitions = new AtomicInteger();
 		final ServiceClientConcurrencyLimiter limiter = new ServiceClientConcurrencyLimiter(ServiceClientConcurrencyLimiter.Settings.DEFAULTS, null,
-				ServiceClientMetrics.NONE, this.clock::get);
+				ServiceClientMetrics.NONE, this.clock::get) {
+
+			/**
+			 * @see ServiceClientConcurrencyLimiter#acquire(String)
+			 */
+			@Override
+			public Permit acquire(
+					final String acquiredTarget) throws IntegrationException {
+				acquisitions.incrementAndGet();
+				return super.acquire(acquiredTarget);
+			}
+
+		};
 		final GenericRestServiceClient serviceClient = this.createServiceClient(this.createGate(ServiceClientRetryAfterGate.Mode.OFF, null), limiter);
 		final Map<String, Object> uriParameters = new HashMap<>(Map.of("host", "localhost"));
 		Assertions.assertEquals(200, serviceClient.executeOperation("http://{host}:" + ServiceClientRetryAfterGateTest.SERVER.getAddress().getPort() + "/ok", HttpMethod.GET, null, null, uriParameters,
 				ServiceClientRetryAfterGateTest.STRING_RESPONSE).getStatusCode().value());
 		Assertions.assertEquals(1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
 		Assertions.assertTrue(limiter.getSnapshot(target).isEmpty());
+		// Through the executor, a permit would be asked for (under no target).
+		Assertions.assertEquals(0, acquisitions.get());
 	}
 
 	/**
