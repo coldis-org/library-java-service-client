@@ -119,7 +119,8 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	public static final String SHORT_CIRCUITED_CODE = "service.client.retry.after.gate";
 
 	/**
-	 * Most gates (keys after them are not gated).
+	 * Most gates (keys after them are not gated). Approximate: concurrent first
+	 * calls may pass it by a few.
 	 */
 	public static final int MAX_GATES = 256;
 
@@ -426,7 +427,10 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	 * gate, with no request sent). This is the contract with the callers: the gate
 	 * marks its own answers with {@value #SHORT_CIRCUITED_HEADER} and removes the
 	 * header from every real answer, so a marker passed on by a proxy or another
-	 * service never reads as a call not sent.
+	 * service never reads as a call not sent. An HTTP client used with the failover
+	 * executor is therefore set up through
+	 * {@link ServiceClientAutoConfiguration#customize(org.apache.hc.client5.http.impl.classic.HttpClientBuilder, ServiceClientRetryAfterGate)},
+	 * which installs the gate (in mode off too, where it only removes the marker).
 	 *
 	 * @param  failure Failure.
 	 * @return         If the failure is a call short-circuited by a gate.
@@ -711,7 +715,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	 * @throws IOException   If the request fails.
 	 * @throws HttpException If the request fails.
 	 */
-	private ClassicHttpResponse proceed(
+	private ClassicHttpResponse sendAndUpdateFromAnswer(
 			final Gate gate,
 			final GateState probeState,
 			final ClassicHttpRequest request,
@@ -764,7 +768,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 				response = this.createShortCircuitedResponse(gate, nowNanos);
 			}
 			else {
-				response = this.proceed(gate, decision.probeState(), request, scope, chain);
+				response = this.sendAndUpdateFromAnswer(gate, decision.probeState(), request, scope, chain);
 			}
 		}
 		return response;

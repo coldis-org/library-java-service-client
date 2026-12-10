@@ -442,7 +442,9 @@ public class ServiceClientRetryAfterGateTest {
 			// Every other caller is answered at once, while the probe is held.
 			final List<Answer> shortCircuited = new ArrayList<>();
 			final long waitStartNanos = System.nanoTime();
-			while ((shortCircuited.size() < (callers - 1)) && ((System.nanoTime() - waitStartNanos) < TimeUnit.SECONDS.toNanos(20))) {
+			// Also waits for the probe to reach the server.
+			while (((shortCircuited.size() < (callers - 1)) || (ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get() == 0))
+					&& ((System.nanoTime() - waitStartNanos) < TimeUnit.SECONDS.toNanos(20))) {
 				shortCircuited.clear();
 				answers.stream().filter(Future::isDone).forEach(answer -> shortCircuited.add(answer.resultNow()));
 				Thread.sleep(10);

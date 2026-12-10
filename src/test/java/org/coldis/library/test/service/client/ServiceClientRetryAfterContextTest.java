@@ -182,7 +182,7 @@ public class ServiceClientRetryAfterContextTest extends AbstractServiceTest {
 		Assertions.assertTrue(shortCircuited.getRetryIn().compareTo(Duration.ofSeconds(120)) <= 0);
 		Assertions.assertTrue(shortCircuited.getRetryIn().compareTo(Duration.ofSeconds(100)) >= 0);
 		Assertions.assertEquals(1, ServiceClientRetryAfterContextTest.SERVER_REQUESTS.get());
-		// An observed target is armed the same way, and still called.
+		// An observed target is still called after a throttle answer.
 		this.callFailing("RetryAfterObservedTestClient", "/rate-limited");
 		Assertions.assertEquals("[]",
 				this.serviceClient.executeOperation(List.of("http://localhost:" + ServiceClientRetryAfterContextTest.SERVER.getAddress().getPort()), "/ok",

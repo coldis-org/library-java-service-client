@@ -33,7 +33,7 @@ public final class ServiceClientTarget {
 
 	/**
 	 * Most hosts that become targets of full-URL calls (the hosts after them get
-	 * {@link #NONE}).
+	 * {@link #NONE}). Approximate: concurrent first calls may pass it by a few.
 	 */
 	public static final int MAX_HOST_TARGETS = 64;
 
@@ -151,9 +151,12 @@ public final class ServiceClientTarget {
 		catch (final IllegalArgumentException exception) {
 			// Deliberate: a URL the parser rejects (the REST template may still encode
 			// and send it) shares the NONE target, as the hosts beyond the cap do.
+			// The URL and the parser's message (which repeats it) are never logged above
+			// debug: they may carry user information or personal data in the path.
 			if (ServiceClientTarget.IS_URL_NOT_PARSED_WARNED.compareAndSet(false, true)) {
-				ServiceClientTarget.LOGGER.warn("A full URL was not parsed for its target: it and the URLs like it get no target of their own.", exception);
+				ServiceClientTarget.LOGGER.warn("A full URL was not parsed for its target: it and the URLs like it get no target of their own.");
 			}
+			ServiceClientTarget.LOGGER.debug("Full URL not parsed for its target.", exception);
 		}
 		return target;
 	}
