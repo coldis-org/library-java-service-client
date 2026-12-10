@@ -31,6 +31,7 @@ import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
+import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.model.SimpleMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,11 +68,19 @@ import org.springframework.web.client.RestClientResponseException;
  * 429 made here, with no request sent: its {@code Retry-After} is what is left
  * of the hold (at least one second; the minimum hold while another request
  * probes), it carries the {@value #SHORT_CIRCUITED_HEADER} header, and its body
- * the message {@value #SHORT_CIRCUITED_CODE}. Through {@link GenericRestServiceClient}
+ * the message {@value #SHORT_CIRCUITED_CODE} (the header is removed from every
+ * real answer, so only the gate's own answers carry it). Through {@link GenericRestServiceClient}
  * it becomes a business exception with that retry in, as a real 429 would. In
  * {@link Mode#OBSERVE} (the default) the gate keeps the same state and counts
  * the calls it would have short-circuited, but never stops one. In
  * {@link Mode#OFF} it does nothing.
+ * <p>
+ * A gate holds every call to its target, whatever the request was about: a
+ * target that answers a limit on a single key (a user, a phone) with a 429 or
+ * 503 and a {@code Retry-After}, as the coldis services do for business
+ * exceptions with a retry in, would hold all its callers for one key's limit.
+ * Enforce a target only after its metrics show that its throttle answers are
+ * about the whole service (third-party rate limits, typically).
  * <p>
  * Metrics (see {@link ServiceClientMetrics}): the throttle answers received (by
  * status and {@code Retry-After} bucket), the calls short-circuited (or that
@@ -440,7 +449,8 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 				mode = Mode.fromPropertyValue(value);
 			}
 			catch (final IllegalArgumentException exception) {
-				ServiceClientRetryAfterGate.LOGGER.warn("Retry-After gate mode of {} is invalid ({}): the default is used.", target, value);
+				ServiceClientRetryAfterGate.LOGGER.error("Retry-After gate mode of {} is invalid ({}): the default ({}) is used until a restart.", target, value,
+						mode.getPropertyValue());
 			}
 		}
 		return mode;
@@ -542,7 +552,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 
 	/**
 	 * Parses a {@code Retry-After} header: seconds, or an HTTP date (taken from
-	 * now, by the system clock).
+	 * now, by {@link DateTimeHelper#getClock()}).
 	 *
 	 * @param  retryAfterHeader {@code Retry-After} header ({@code null} for none).
 	 * @return                  The time to wait (zero for a date in the past), or
@@ -563,7 +573,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		}
 		else if (value != null) {
 			final Instant retryAt = DateUtils.parseStandardDate(value);
-			retryAfter = (retryAt == null ? null : Duration.between(Instant.now(), retryAt));
+			retryAfter = (retryAt == null ? null : Duration.between(Instant.now(DateTimeHelper.getClock()), retryAt));
 			retryAfter = ((retryAfter == null) || !retryAfter.isNegative() ? retryAfter : Duration.ZERO);
 		}
 		return retryAfter;
@@ -621,7 +631,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	 *                       was not the probe).
 	 * @param response   Response.
 	 */
-	private void observe(
+	private void updateFromAnswer(
 			final Gate gate,
 			final GateState probeState,
 			final ClassicHttpResponse response) {
@@ -667,9 +677,9 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		final BasicClassicHttpResponse response = new BasicClassicHttpResponse(HttpStatus.SC_TOO_MANY_REQUESTS, "Too Many Requests");
 		response.setHeader(HttpHeaders.RETRY_AFTER, Long.toString(retryAfterSeconds));
 		response.setHeader(ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER, ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER_VALUE);
-		final String escapedTarget = gate.target.replace("\\", "\\\\").replace("\"", "\\\"");
-		response.setEntity(new StringEntity("[{\"typeName\":\"" + SimpleMessage.TYPE_NAME + "\",\"code\":\"" + ServiceClientRetryAfterGate.SHORT_CIRCUITED_CODE + "\",\"content\":\"Call to " + escapedTarget
-				+ " not made: it asked to wait, retry in " + retryAfterSeconds + " s.\"}]", ContentType.APPLICATION_JSON));
+		// The message names no target or host: it may be relayed to end users.
+		response.setEntity(new StringEntity("[{\"typeName\":\"" + SimpleMessage.TYPE_NAME + "\",\"code\":\"" + ServiceClientRetryAfterGate.SHORT_CIRCUITED_CODE
+				+ "\",\"content\":\"Call not made: the service asked to wait, retry in " + retryAfterSeconds + " s.\"}]", ContentType.APPLICATION_JSON));
 		return response;
 	}
 
@@ -696,7 +706,10 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		ClassicHttpResponse response = null;
 		try {
 			response = chain.proceed(request, scope);
-			this.observe(gate, probeState, response);
+			// Only the gate's own answers carry the marker (one passed on by a proxy
+			// or another service would read as a call never sent).
+			response.removeHeaders(ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER);
+			this.updateFromAnswer(gate, probeState, response);
 		}
 		finally {
 			if ((probeState != null) && (response == null)) {
@@ -720,6 +733,7 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 		final ClassicHttpResponse response;
 		if ((gate == null) || (gate.mode == Mode.OFF)) {
 			response = chain.proceed(request, scope);
+			response.removeHeaders(ServiceClientRetryAfterGate.SHORT_CIRCUITED_HEADER);
 		}
 		else {
 			final long nowNanos = this.nanoClock.getAsLong();

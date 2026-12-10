@@ -7,10 +7,14 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -27,6 +31,7 @@ import org.apache.hc.client5.http.utils.DateUtils;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.coldis.library.exception.BusinessException;
+import org.coldis.library.helper.DateTimeHelper;
 import org.coldis.library.service.client.GenericRestServiceClient;
 import org.coldis.library.service.client.MicrometerServiceClientMetrics;
 import org.coldis.library.service.client.ServiceClientAutoConfiguration;
@@ -95,7 +100,8 @@ public class ServiceClientRetryAfterGateTest {
 	 * Server: {@code /status/<status>} answers that status, with the
 	 * {@code retry-after} query parameter (if any, URL-encoded) as its
 	 * {@code Retry-After}; {@code /blocking} answers 200 once
-	 * {@link #blockingRelease} is counted down; anything else answers 200.
+	 * {@link #blockingRelease} is counted down; {@code /drop} closes the
+	 * connection with no response; anything else answers 200.
 	 */
 	private static HttpServer SERVER;
 
@@ -142,27 +148,30 @@ public class ServiceClientRetryAfterGateTest {
 		ServiceClientRetryAfterGateTest.SERVER_REQUESTS.incrementAndGet();
 		final String path = exchange.getRequestURI().getPath();
 		final String query = exchange.getRequestURI().getRawQuery();
-		int status = 200;
-		if (path.startsWith("/status/")) {
-			status = Integer.parseInt(path.substring("/status/".length()));
+		// Closes the connection without a response.
+		if ("/drop".equals(path)) {
+			exchange.close();
 		}
-		else if ("/blocking".equals(path)) {
-			try {
-				ServiceClientRetryAfterGateTest.blockingRelease.await(30, TimeUnit.SECONDS);
+		else {
+			if ("/blocking".equals(path)) {
+				try {
+					ServiceClientRetryAfterGateTest.blockingRelease.await(30, TimeUnit.SECONDS);
+				}
+				catch (final InterruptedException exception) {
+					Thread.currentThread().interrupt();
+				}
 			}
-			catch (final InterruptedException exception) {
-				Thread.currentThread().interrupt();
+			if ((query != null) && query.startsWith("retry-after=")) {
+				exchange.getResponseHeaders().add(HttpHeaders.RETRY_AFTER,
+						URLDecoder.decode(query.substring("retry-after=".length()), StandardCharsets.UTF_8));
 			}
-		}
-		if ((query != null) && query.startsWith("retry-after=")) {
-			exchange.getResponseHeaders().add(HttpHeaders.RETRY_AFTER,
-					URLDecoder.decode(query.substring("retry-after=".length()), StandardCharsets.UTF_8));
-		}
-		final byte[] responseBytes = "[{\"code\":\"test.error\",\"content\":\"Test error.\"}]".getBytes(StandardCharsets.UTF_8);
-		exchange.getResponseHeaders().add("Content-Type", MediaType.APPLICATION_JSON_VALUE);
-		exchange.sendResponseHeaders(status, responseBytes.length);
-		try (OutputStream responseBody = exchange.getResponseBody()) {
-			responseBody.write(responseBytes);
+			final int status = (path.startsWith("/status/") ? Integer.parseInt(path.substring("/status/".length())) : 200);
+			final byte[] responseBytes = "[{\"code\":\"test.error\",\"content\":\"Test error.\"}]".getBytes(StandardCharsets.UTF_8);
+			exchange.getResponseHeaders().add("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+			exchange.sendResponseHeaders(status, responseBytes.length);
+			try (OutputStream responseBody = exchange.getResponseBody()) {
+				responseBody.write(responseBytes);
+			}
 		}
 	}
 
@@ -522,21 +531,83 @@ public class ServiceClientRetryAfterGateTest {
 	}
 
 	/**
-	 * A {@code Retry-After} as an HTTP date holds until that date. The date is
-	 * built from the system clock, which the gate reads to turn it into a
-	 * duration (as the HTTP client itself would): the hold is about 2 minutes.
+	 * A {@code Retry-After} as an HTTP date holds until that date, taken from
+	 * the clock of {@link DateTimeHelper} (fixed here, so the hold is exact).
 	 *
 	 * @throws IOException If a request fails.
 	 */
 	@Test
 	@DisplayName("A Retry-After as an HTTP date holds until that date")
 	public void testHttpDateRetryAfter() throws IOException {
+		final Clock previousClock = DateTimeHelper.getClock();
+		final Instant now = Instant.parse("2026-12-09T21:45:00Z");
+		DateTimeHelper.setClock(Clock.fixed(now, ZoneOffset.UTC));
+		try {
+			final CloseableHttpClient httpClient = this.createHttpClient(this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE, null));
+			ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, DateUtils.formatStandardDate(now.plusSeconds(120))));
+			final Answer shortCircuited = ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok");
+			Assertions.assertTrue(shortCircuited.isShortCircuited());
+			Assertions.assertEquals(120, ServiceClientRetryAfterGateTest.getRetryAfterSeconds(shortCircuited));
+		}
+		finally {
+			DateTimeHelper.setClock(previousClock);
+		}
+	}
+
+	/**
+	 * A probe that fails with no answer (the connection dropped) lets the next
+	 * request probe: the target is called again.
+	 *
+	 * @throws IOException If a request fails.
+	 */
+	@Test
+	@DisplayName("A probe that gets no answer lets the next request probe")
+	public void testProbeWithoutAnswerLetsNextProbe() throws IOException {
 		final CloseableHttpClient httpClient = this.createHttpClient(this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE, null));
-		ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, DateUtils.formatStandardDate(Instant.now().plusSeconds(120))));
-		final Answer shortCircuited = ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok");
-		Assertions.assertTrue(shortCircuited.isShortCircuited());
-		final long retryAfterSeconds = ServiceClientRetryAfterGateTest.getRetryAfterSeconds(shortCircuited);
-		Assertions.assertTrue((retryAfterSeconds >= 100) && (retryAfterSeconds <= 121), Long.toString(retryAfterSeconds));
+		ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, "10"));
+		this.clock.addAndGet(TimeUnit.SECONDS.toNanos(11));
+		ServiceClientRetryAfterGateTest.SERVER_REQUESTS.set(0);
+		Assertions.assertThrows(IOException.class, () -> ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/drop"));
+		final int dropRequests = ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get();
+		Assertions.assertTrue(dropRequests >= 1);
+		Assertions.assertEquals(200, ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok").status());
+		Assertions.assertEquals(dropRequests + 1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+	}
+
+	/**
+	 * A probe out for longer than the maximum hold no longer holds the gate: the
+	 * next request probes (and its answer opens the gate).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A probe out for longer than the maximum hold lets another request probe")
+	public void testStaleProbeLetsNextProbe() throws Exception {
+		final CloseableHttpClient httpClient = this.createHttpClient(this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE, null));
+		ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, "10"));
+		this.clock.addAndGet(TimeUnit.SECONDS.toNanos(11));
+		ServiceClientRetryAfterGateTest.SERVER_REQUESTS.set(0);
+		ServiceClientRetryAfterGateTest.blockingRelease = new CountDownLatch(1);
+		final ExecutorService probeExecutor = Executors.newSingleThreadExecutor();
+		try {
+			final Future<Answer> stalledProbe = probeExecutor
+					.submit(() -> ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/blocking"));
+			final long waitStartNanos = System.nanoTime();
+			while ((ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get() == 0) && ((System.nanoTime() - waitStartNanos) < TimeUnit.SECONDS.toNanos(20))) {
+				Thread.sleep(10);
+			}
+			Assertions.assertEquals(1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+			// Still within the maximum hold: held.
+			Assertions.assertTrue(ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok").isShortCircuited());
+			this.clock.addAndGet(TimeUnit.MINUTES.toNanos(5));
+			Assertions.assertEquals(200, ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok").status());
+			Assertions.assertEquals(2, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+			ServiceClientRetryAfterGateTest.blockingRelease.countDown();
+			Assertions.assertEquals(200, stalledProbe.get(10, TimeUnit.SECONDS).status());
+		}
+		finally {
+			probeExecutor.shutdownNow();
+		}
 	}
 
 	/**
@@ -691,6 +762,26 @@ public class ServiceClientRetryAfterGateTest {
 	}
 
 	/**
+	 * A full URL whose host is a URI template is sent through the template
+	 * directly, as before: it takes no permit and gets no host target.
+	 *
+	 * @throws BusinessException If the call fails.
+	 */
+	@Test
+	@DisplayName("A full URL with a templated host is sent directly, with no permit")
+	public void testTemplatedHostSentDirectly() throws BusinessException {
+		final String target = ServiceClientTarget.getHostTarget("http", "localhost", ServiceClientRetryAfterGateTest.SERVER.getAddress().getPort());
+		final ServiceClientConcurrencyLimiter limiter = new ServiceClientConcurrencyLimiter(ServiceClientConcurrencyLimiter.Settings.DEFAULTS, null,
+				ServiceClientMetrics.NONE, this.clock::get);
+		final GenericRestServiceClient serviceClient = this.createServiceClient(this.createGate(ServiceClientRetryAfterGate.Mode.OFF, null), limiter);
+		final Map<String, Object> uriParameters = new HashMap<>(Map.of("host", "localhost"));
+		Assertions.assertEquals(200, serviceClient.executeOperation("http://{host}:" + ServiceClientRetryAfterGateTest.SERVER.getAddress().getPort() + "/ok", HttpMethod.GET, null, null, uriParameters,
+				ServiceClientRetryAfterGateTest.STRING_RESPONSE).getStatusCode().value());
+		Assertions.assertEquals(1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+		Assertions.assertTrue(limiter.getSnapshot(target).isEmpty());
+	}
+
+	/**
 	 * A burst of fast 429s does not drag the baseline latency down (they are
 	 * overload outcomes with no latency sample).
 	 */
@@ -734,10 +825,13 @@ public class ServiceClientRetryAfterGateTest {
 				null, null, ServiceClientRetryAfterGateTest.STRING_RESPONSE, null, null, target));
 		Assertions.assertEquals(1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
 		Assertions.assertEquals(1, endpoints.stream().filter(balancer::isCoolingDown).count());
+		Assertions.assertEquals(1, this.count(MicrometerServiceClientMetrics.RETRY_AFTER_SHORT_CIRCUITED, "target", target, "mode", "enforce"));
 		final BusinessException shortCircuited = Assertions.assertThrows(BusinessException.class, () -> serviceClient.executeOperation(endpoints, "/ok",
 				HttpMethod.GET, null, null, null, ServiceClientRetryAfterGateTest.STRING_RESPONSE, null, null, target));
 		Assertions.assertEquals(429, shortCircuited.getStatusCode());
 		Assertions.assertEquals(Duration.ofSeconds(60), shortCircuited.getRetryIn());
+		// A single attempt: a retry on the other endpoint would be short-circuited too.
+		Assertions.assertEquals(2, this.count(MicrometerServiceClientMetrics.RETRY_AFTER_SHORT_CIRCUITED, "target", target, "mode", "enforce"));
 		Assertions.assertEquals(1, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
 		Assertions.assertEquals(1, endpoints.stream().filter(balancer::isCoolingDown).count());
 	}

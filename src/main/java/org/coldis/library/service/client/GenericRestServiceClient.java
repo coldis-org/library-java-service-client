@@ -475,8 +475,9 @@ public class GenericRestServiceClient {
 		// Makes sure parameters are not null.
 		final Map<String, Object> actualUriParameters = (uriParameters == null ? new HashMap<>() : uriParameters);
 		ResponseEntity<ResponseType> response = null;
-		// An absolute URL goes through the executor (one attempt, with a permit).
-		if (ServiceClientFailoverExecutor.isAbsoluteUrl(path)) {
+		// An absolute URL with a plain host goes through the executor (one attempt,
+		// with a permit).
+		if (ServiceClientFailoverExecutor.isAbsoluteUrl(path) && !StringUtils.contains(StringUtils.substringBefore(StringUtils.substringAfter(path, "://"), "/"), "{")) {
 			final String currentTarget = ServiceClientTarget.getCurrent();
 			final String target = (ServiceClientTarget.NONE.equals(currentTarget) ? ServiceClientTarget.getUrlTarget(path) : currentTarget);
 			final ServiceClientFailoverExecutor.Outcome<ResponseType> outcome = ServiceClientTarget.runFor(target,
