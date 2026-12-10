@@ -935,4 +935,23 @@ public class ServiceClientRetryAfterGateTest {
 		Assertions.assertEquals(Duration.ZERO, limiter.getOldestInFlight(target));
 	}
 
+
+	/**
+	 * A host called outside any target past the host cap is not gated (it is not
+	 * held together with the other hosts past the cap).
+	 *
+	 * @throws IOException If a request fails.
+	 */
+	@Test
+	@DisplayName("A host past the host cap is not gated")
+	public void testHostPastCapNotGated() throws IOException {
+		for (int hostIndex = 0; hostIndex < ServiceClientTarget.MAX_HOST_TARGETS; hostIndex++) {
+			Assertions.assertNotEquals(ServiceClientTarget.NONE, ServiceClientTarget.getUrlTarget("https://host" + hostIndex + ".example.com/path"));
+		}
+		final CloseableHttpClient httpClient = this.createHttpClient(this.createGate(ServiceClientRetryAfterGate.Mode.ENFORCE, null));
+		Assertions.assertEquals(429, ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getStatusUrl(429, "60")).status());
+		Assertions.assertFalse(ServiceClientRetryAfterGateTest.get(httpClient, ServiceClientRetryAfterGateTest.getEndpoint("localhost") + "/ok").isShortCircuited());
+		Assertions.assertEquals(2, ServiceClientRetryAfterGateTest.SERVER_REQUESTS.get());
+	}
+
 }

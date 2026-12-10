@@ -513,17 +513,22 @@ public class ServiceClientRetryAfterGate implements ExecChainHandler {
 	}
 
 	/**
-	 * Gets the gate key of a request: its target, or its host outside any target.
+	 * Gets the gate key of a request: its target, or its host outside any target
+	 * (named and capped as full-URL targets are, see
+	 * {@link ServiceClientTarget#getRegisteredHostTarget(String, String, int)}).
 	 *
 	 * @param  scope Execution scope.
-	 * @return       The gate key ({@code null} if there is none).
+	 * @return       The gate key ({@code null} if there is none: no host, or a host
+	 *               beyond the cap, which is not gated rather than held with the
+	 *               others).
 	 */
 	private static String getKey(
 			final ExecChain.Scope scope) {
 		final String target = ServiceClientTarget.getCurrent();
 		final HttpHost host = ((scope == null) || (scope.route == null) ? null : scope.route.getTargetHost());
-		return (!ServiceClientTarget.NONE.equals(target) ? target
+		final String key = (!ServiceClientTarget.NONE.equals(target) ? target
 				: (host == null ? null : ServiceClientTarget.getRegisteredHostTarget(host.getSchemeName(), host.getHostName(), host.getPort())));
+		return (ServiceClientTarget.NONE.equals(key) ? null : key);
 	}
 
 	/**
